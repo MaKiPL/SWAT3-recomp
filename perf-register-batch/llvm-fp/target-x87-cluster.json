@@ -1,0 +1,41 @@
+{
+  "0x4201b0": {
+    "requires_x87": false
+  },
+  "0x46fa90": {
+    "requires_x87": true
+  },
+  "0x562e70": {
+    "requires_x87": true
+  },
+  "0x564510": {
+    "requires_x87": true
+  },
+  "0x5794c0": {
+    "requires_x87": true
+  },
+  "0x579710": {
+    "requires_x87": true
+  },
+  "0x57a650": {
+    "requires_x87": true
+  },
+  "0x580ac0": {
+    "requires_x87": true
+  },
+  "0x581cb0": {
+    "requires_x87": true
+  },
+  "0x582310": {
+    "requires_x87": true
+  },
+  "0x5830e0": {
+    "requires_x87": true
+  },
+  "0x583680": {
+    "requires_x87": true
+  },
+  "0x5f02d0": {
+    "requires_x87": true
+  }
+}

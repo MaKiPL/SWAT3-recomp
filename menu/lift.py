@@ -1,0 +1,189 @@
+import x87
+"""Conservative i386 subset. Return the guest continuation PC, not host pointer."""
+from capstone.x86_const import X86_OP_MEM as MEM,X86_OP_REG as REG,X86_OP_IMM as IMM
+
+REGS='eax ecx edx ebx esp ebp esi edi'.split()
+CC=dict(je='eq',jne='ne',jb='ult',jae='uge',ja='ugt',jbe='ule',jl='slt',jle='sle',jg='sgt',jge='sge')
+class Skip(Exception): pass
+
+def lift(start,code):
+    lines=[f'define i32 @f{start:x}(ptr %m, ptr noalias %r) {{']
+    def put(s):lines.append('  '+s)
+    def val(s):
+        name='%v'+str(len(lines))
+        put(name+' = '+s)
+        return name
+    def op(name,a,b):return val(f'{name} i32 {a}, {b}')
+    def load(p):return val(f'load i32, ptr {p}, align 1')
+    def store(p,x):put(f'store i32 {x}, ptr {p}, align 1')
+    regs={r:val(f'getelementptr i32, ptr %r, i32 {k}') for k,r in enumerate(REGS)}
+    def reg(n):
+        r=i.reg_name(n)
+        if r in ('ax','bx','cx','dx','si','di','bp','sp'):return regs['e'+r]
+        if len(r)==2 and r[0] in 'abcd' and r[1] in 'lh':
+            p=regs['e'+r[0]+'x']
+            return p if r[1]=='l' else val(f'getelementptr i8, ptr {p}, i32 1')
+        if r not in regs:raise Skip('register:'+r)
+        return regs[r]
+    def address(m):
+        if m.segment and i.reg_name(m.segment)!='fs':raise Skip('segment')
+        x=str(m.disp)
+        if m.segment:
+            fs=val('getelementptr i32, ptr %r, i32 8')
+            x=op('add',x,load(fs))
+        if m.base:x=op('add',x,load(reg(m.base)))
+        if m.index:x=op('add',x,op('mul',load(reg(m.index)),m.scale))
+        return x
+    def ptr(x):
+        z=val(f'zext i32 {x} to i64')
+        return val(f'getelementptr i8, ptr %m, i64 {z}')
+    def loc(o):
+        if o.type==REG:return reg(o.reg)
+        if o.type==MEM:return ptr(address(o.mem))
+        raise Skip('operand')
+    def read(o,signed=False):
+        if o.type==IMM:return str(o.imm)
+        if o.size==4:return load(loc(o))
+        t='i'+str(o.size*8)
+        x=val(f'load {t}, ptr {loc(o)}, align 1')
+        ext='sext' if signed else 'zext'
+        return val(f'{ext} {t} {x} to i32')
+    def write(o,x):
+        if o.size==4:return store(loc(o),x)
+        t='i'+str(o.size*8)
+        v=val(f'trunc i32 {x} to {t}')
+        put(f'store {t} {v}, ptr {loc(o)}, align 1')
+    def pop(n):
+        x=load(regs['esp'])
+        a=load(ptr(x))
+        store(regs['esp'],op('add',x,n))
+        return a
+    def label(a):return f'%b{a:x}'
+    put('br label '+label(start))
+    targets={i.operands[0].imm for i in code.values() if i.mnemonic.startswith('j') and i.operands[0].type==IMM}
+    pending={}
+    handled={}
+    for pc,i in sorted(code.items()):
+
+        lines.append(f'b{pc:x}:')
+        m=i.mnemonic
+        args=i.operands
+        nxt=pc+i.size
+        if 0x66 in i.prefix and m in ('ret','leave'):raise Skip('stack16')
+        if pc in pending:
+            put(f'br i1 {pending[pc]}, label {label(args[0].imm)}, label {label(nxt)}')
+            continue
+        if pc in handled:
+            write(args[0],handled[pc])
+            put('br label '+label(nxt))
+            continue
+        if m=='ret':
+            put('ret i32 '+pop(4+(args[0].imm if args else 0)))
+            continue
+        if m in ('rep movsd','rep movsw','rep movsb','rep stosd','rep stosw','rep stosb','repne scasb'):
+            if i.addr_size!=4 or any(x in i.prefix for x in (0x64,0x65)):raise Skip('rep-address')
+            kind=0 if 'movs' in m else 1 if 'stos' in m else 2
+            size={'b':1,'w':2,'d':4}[m[-1]]
+            result=val(f'call i32 @strings32(ptr %m, ptr %r, i32 {kind}, i32 {size}, i32 {pc})')
+            ok=val(f'icmp ne i32 {result}, 0')
+            put(f'br i1 {ok}, label {label(nxt)}, label %stop{pc:x}')
+            lines.append(f'stop{pc:x}:')
+            put('ret i32 0')
+            continue
+        if m=='sbb' and pc not in targets and pc!=start and args[0].type==REG and args[1].type==REG and args[0].reg==args[1].reg:
+            prev=next((x for x in code.values() if x.address+x.size==pc),None)
+            if not prev or prev.mnemonic!='neg' or prev.operands[0].type!=REG:raise Skip('carry')
+            c=val(f'icmp ne i32 {read(prev.operands[0])}, 0')
+            write(args[0],val(f'sext i1 {c} to i32'))
+            put('br label '+label(nxt))
+            continue
+        if m=='cdq':
+            store(regs['edx'],op('ashr',load(regs['eax']),31))
+            put('br label '+label(nxt))
+            continue
+        if m.startswith('f') or m=='wait':
+            x87.translate(i,put,val,loc,op,load,store,Skip)
+            put('br label '+label(nxt))
+            continue
+        if i.addr_size!=4 or any(o.size not in (1,2,4) for o in args):raise Skip('width:'+m)
+        if m in ('call','jmp','pop','push') and args[0].size!=4:raise Skip('width:'+m)
+        if m=='call':
+            target=read(args[0])
+            x=op('sub',load(regs['esp']),4)
+            store(regs['esp'],x)
+            store(ptr(x),nxt)
+            if args[0].type==IMM:
+                ret=val(f'call i32 @f{args[0].imm:x}(ptr %m, ptr %r)')
+            else:
+                ret=val(f'call i32 @dispatch(i32 {target}, ptr %m, ptr %r)')
+            ok=val(f'icmp eq i32 {ret}, {nxt}')
+            put(f'br i1 {ok}, label {label(nxt)}, label %out{pc:x}')
+            lines.append(f'out{pc:x}:')
+            put('ret i32 '+ret)
+            continue
+        if m=='jmp':
+            put('br label '+label(args[0].imm))
+            continue
+        if m in ('cmp','test'):
+            dest=nxt
+            while dest in code and dest not in targets and dest!=start and code[dest].mnemonic in ('mov','movsx','movzx','lea','push','pop','nop'):
+                dest+=code[dest].size
+            j=code.get(dest)
+            if j and j.mnemonic in ('sete','setne') and dest not in targets and dest!=start and j.operands[0].type==REG:
+                x=op('and' if m=='test' else 'xor',*map(read,args))
+                x=op('and',x,(1<<(args[0].size*8))-1)
+                pred='eq' if j.mnemonic=='sete' else 'ne'
+                value=val(f'icmp {pred} i32 {x}, 0')
+                handled[dest]=val(f'zext i1 {value} to i32')
+                put('br label '+label(nxt))
+                continue
+            if not j or j.mnemonic not in CC or dest in targets or dest==start:raise Skip('flags:'+m)
+            a,b=map(read,args)
+            if m=='test':
+
+                a,b=op('and',a,b),'0'
+            bits=args[0].size*8
+            if bits<32:
+                a,b=[val(f'trunc i32 {v} to i{bits}') for v in (a,b)]
+            cond=val(f'icmp {CC[j.mnemonic]} i{bits} {a}, {b}')
+            pending[dest]=cond
+            put('br label '+label(nxt))
+            continue
+        if m in ('sub','dec','and','or','inc') and args[0].type==REG and args[0].size==4:
+            dest=nxt
+            while dest in code and dest not in targets and code[dest].mnemonic in ('push','pop','mov','lea'):
+                dest+=code[dest].size
+            if dest in code and dest not in targets and code[dest].mnemonic in ('je','jne'):
+                x=op({'dec':'sub','inc':'add'}.get(m,m),read(args[0]),read(args[1]) if len(args)>1 else 1)
+                write(args[0],x)
+                pred='eq' if code[dest].mnemonic=='je' else 'ne'
+                pending[dest]=val(f'icmp {pred} i32 {x}, 0')
+                put('br label '+label(nxt))
+                continue
+        if m in ('mov','movzx','movsx'):write(args[0],read(args[1],m=='movsx'))
+        elif m in ('shr','shl','sar'):
+            a=read(args[0],m=='sar')
+            count=op('and',read(args[1]),31)
+            write(args[0],op(dict(shr='lshr',shl='shl',sar='ashr')[m],a,count))
+        elif m=='lea':write(args[0],address(args[1].mem))
+        elif m in ('and','or','xor','add','sub','imul') and len(args)>=2:
+            write(args[0],op('mul' if m=='imul' else m,*map(read,args[-2:])))
+        elif m in ('inc','dec','not','neg'):
+            a=read(args[0])
+            x=op('sub',0,a) if m=='neg' else op('xor',a,-1) if m=='not' else op('add',a,1 if m=='inc' else -1)
+            write(args[0],x)
+        elif m=='push':
+            a=read(args[0])
+            x=op('sub',load(regs['esp']),4)
+            store(regs['esp'],x)
+            store(ptr(x),a)
+        elif m=='pop':
+            x=pop(4)
+            write(args[0],x)
+        elif m=='leave':
+            store(regs['esp'],load(regs['ebp']))
+            store(regs['ebp'],pop(4))
+        elif m=='nop':pass
+        else:raise Skip('opcode:'+m)
+        put('br label '+label(nxt))
+    return '\n'.join(lines+['}'])

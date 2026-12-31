@@ -1,0 +1,17 @@
+{
+  "0x564510": {
+    "requires_x87": true
+  },
+  "0x5794c0": {
+    "requires_x87": true
+  },
+  "0x580ac0": {
+    "requires_x87": true
+  },
+  "0x5830e0": {
+    "requires_x87": true
+  },
+  "0x583680": {
+    "requires_x87": true
+  }
+}

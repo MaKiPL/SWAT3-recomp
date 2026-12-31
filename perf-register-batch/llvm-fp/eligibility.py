@@ -1,0 +1,49 @@
+"""Conservative x87 stack checks for optional mixed-mode calls."""
+from capstone import CS_GRP_JUMP
+
+PUSH = frozenset(("fld", "fild", "fld1", "fldz", "fsincos"))
+POP = frozenset(("fstp", "fistp", "fcomp", "faddp", "fsubp", "fsubrp", "fmulp", "fdivp", "fdivrp"))
+STATUS_ONLY = frozenset(("fnstsw", "fldcw", "fnstcw"))
+
+
+def x87_boundaries(entry, code, stack_returns=None, return_depth=0):
+    """Require an empty FPU stack at entry, external calls and returns."""
+    stack_returns = stack_returns or {}
+    pending = [(entry, 0)]
+    visited = set()
+    while pending:
+        address, depth = pending.pop()
+        if (address, depth) in visited:
+            continue
+        visited.add((address, depth))
+        instruction = code[address]
+        opcode = instruction.mnemonic
+        if opcode == "ret":
+            if depth!=return_depth:
+                return f"ret at {address:#x} with x87 depth {depth}"
+            continue
+        if opcode == "call":
+            if depth:
+                return f"call at {address:#x} with x87 depth {depth}"
+            operand=instruction.operands[0]
+            if operand.type==2:
+                depth+=stack_returns.get(operand.imm,0)
+        if opcode.startswith("f") and opcode not in STATUS_ONLY:
+            required = 0 if opcode in PUSH and opcode != "fsincos" else 1
+            if opcode in ("fcompp", "fcom", "fcomp") and not instruction.operands:
+                required = 2
+            for operand in instruction.operands:
+                if operand.type == 1:
+                    reg = instruction.reg_name(operand.reg)
+                    if reg.startswith("st("):
+                        required = max(required, int(reg[3])+1)
+            if depth < required:
+                return f"x87 stack input at {address:#x}"
+            depth += int(opcode in PUSH) - int(opcode in POP) - 2*int(opcode == "fcompp")
+            if depth < 0 or depth > 8:
+                return f"x87 stack range at {address:#x}"
+        if instruction.group(CS_GRP_JUMP):
+            pending.append((instruction.operands[0].imm, depth))
+        if opcode != "jmp":
+            pending.append((address+instruction.size, depth))
+    return None

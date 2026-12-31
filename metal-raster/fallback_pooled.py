@@ -1,0 +1,171 @@
+"""Reuse initialized Unicorn engines without sharing an active CPU across calls."""
+from collections import Counter
+import ctypes as C
+from pathlib import Path
+import struct
+
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE, UC_PROT_READ, UC_PROT_EXEC, UcError
+from unicorn.x86_const import (
+    UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EBX,
+    UC_X86_REG_ESP, UC_X86_REG_EBP, UC_X86_REG_ESI, UC_X86_REG_EDI,
+    UC_X86_REG_EIP, UC_X86_REG_GDTR, UC_X86_REG_DS, UC_X86_REG_ES,
+    UC_X86_REG_SS, UC_X86_REG_FS, UC_X86_REG_FPCW, UC_X86_REG_FPTAG,
+)
+
+from register_batch import RegisterBatch
+
+IDS=(UC_X86_REG_EAX,UC_X86_REG_ECX,UC_X86_REG_EDX,UC_X86_REG_EBX,
+     UC_X86_REG_ESP,UC_X86_REG_EBP,UC_X86_REG_ESI,UC_X86_REG_EDI)
+CRT={0x62a813,0x62a8fc,0x62acf9,0x62a776}
+SURFACE_BARRIERS={"DD1_2","DD1_5","DD1_7","DD1_11","DD1_22","DD1_25","DD1_32",
+                  "TEX_2","VP_12","VP_20","TextOutA"}
+native_targets=()
+requires_x87={}
+native_hits=Counter()
+native_skips=Counter()
+owner=None
+idle=[]
+engine_count=0
+guest_calls=0
+native_library=None
+
+
+class Binding(C.Structure):
+    _fields_=[
+        ("guest",C.c_void_p),("state",C.POINTER(C.c_uint32)),("routine",C.c_void_p),
+        ("requires_x87",C.c_uint32),("failed",C.c_uint32),("hits",C.c_uint64),
+        ("skipped",C.c_uint64),
+    ]
+
+
+bridge=C.CDLL(str(Path(__file__).with_name("mixed_bridge.dylib")))
+bridge.attach_mixed.argtypes=[C.c_void_p,C.POINTER(C.c_size_t),C.c_uint64,C.POINTER(Binding)]
+
+
+class Engine:
+    def __init__(self,memory,registers,imports,call):
+        global engine_count
+        import d3d
+        self.raster=d3d.raster
+        self.imports=imports
+        self.call=call
+        self.memory=memory
+        self.registers=registers
+        self.cpu=cpu=Uc(UC_ARCH_X86,UC_MODE_32)
+        memory_base=C.addressof(memory)
+        cpu.mem_map_ptr(0,len(memory),7,memory_base)
+        # Shared translation caches are valid only for immutable guest code.
+        cpu.mem_protect(0x401000,0x25c000,UC_PROT_READ|UC_PROT_EXEC)
+        if d3d.fast and self.raster.attach(cpu._uch,memory,len(memory)):
+            raise RuntimeError("Cannot install raster hook")
+        cpu.mem_write(0x8000,bytes(8)+struct.pack("<HHBBBB",65535,0,1,0x93,0xcf,0)
+                      +struct.pack("<HHBBBB",65535,0,0,0x93,0xcf,0))
+        cpu.reg_write(UC_X86_REG_GDTR,(0,0x8000,24,0))
+        for reg in (UC_X86_REG_DS,UC_X86_REG_ES,UC_X86_REG_SS):
+            cpu.reg_write(reg,16)
+        cpu.reg_write(UC_X86_REG_FS,8)
+        cpu.reg_write(UC_X86_REG_FPCW,0x37f)
+        cpu.reg_write(UC_X86_REG_FPTAG,0xffff)
+        self.initial=cpu.context_save()
+        self.batch=RegisterBatch(cpu,IDS,registers)
+        for begin,end in ((0x65d000,0x65d38f),(0x38000,0x38fff),(0,0x7fff)):
+            cpu.hook_add(UC_HOOK_CODE,self.intercept,begin=begin,end=end)
+        for address in CRT:
+            cpu.hook_add(UC_HOOK_CODE,self.intercept,begin=address,end=address)
+        self.return_hooks=set()
+        self.bindings={}
+        for address in native_targets:
+            function=getattr(native_library,f"f{address:x}")
+            binding=Binding(memory_base,registers,C.cast(function,C.c_void_p),
+                            requires_x87[address],0,0,0)
+            hook=C.c_size_t()
+            status=bridge.attach_mixed(cpu._uch,C.byref(hook),address,C.byref(binding))
+            if status:
+                raise UcError(status)
+            self.bindings[address]=binding
+        engine_count+=1
+
+    def intercept(self,cpu,address,_size,_data):
+        name=self.imports.get(address)
+        if name is None and address not in CRT:
+            raise RuntimeError(f"unhandled guest call {address:#x}")
+        self.batch.read()
+        next_pc=self.call(address)
+        if not next_pc:
+            self.aborted=True
+            cpu.emu_stop()
+            return
+        self.batch.write()
+        cpu.reg_write(UC_X86_REG_EIP,next_pc)
+
+    def return_guard(self,cpu,pc,_size,_data):
+        if pc!=self.expected_return:
+            return
+        sp=cpu.reg_read(UC_X86_REG_ESP)
+        if self.valid_sp(sp):
+            cpu.emu_stop()
+
+    def valid_sp(self,sp):
+        return sp==self.probe_sp if self.probe_sp is not None else sp>self.entry_sp
+
+    def execute(self,address):
+        global guest_calls
+        guest_calls+=1
+        self.aborted=False
+        for binding in self.bindings.values():
+            binding.failed=0
+        cpu=self.cpu
+        cpu.context_restore(self.initial)
+        self.batch.write()
+        regs=self.registers
+        self.entry_sp=regs[4]
+        self.probe_sp=(self.entry_sp+4-regs[0])&0xffffffff if address==0x62ae30 else None
+        ret=struct.unpack_from("<I",self.memory,self.entry_sp)[0]
+        self.expected_return=ret
+        until=ret
+        if ret<len(self.memory):
+            if ret not in self.return_hooks:
+                cpu.hook_add(UC_HOOK_CODE,self.return_guard,begin=ret,end=ret)
+                cpu.ctl_remove_cache(ret,ret+1)
+                self.return_hooks.add(ret)
+            until=0xffffffff
+        try:
+            cpu.emu_start(address,until)
+        except UcError as error:
+            print("profile pooled_error",hex(cpu.reg_read(UC_X86_REG_EIP)),hex(address),hex(ret),error)
+            raise
+        pc=cpu.reg_read(UC_X86_REG_EIP)
+        self.batch.read()
+        if self.aborted or any(binding.failed for binding in self.bindings.values()):
+            return 0
+        if pc!=ret or not self.valid_sp(regs[4]):
+            raise RuntimeError(f"unexpected guest exit {pc:#x}, expected {ret:#x}")
+        return ret
+
+
+active=[]
+
+
+def emulate(a,memory,registers,imports,call):
+    global owner
+    if owner is not memory:
+        if active:
+            raise RuntimeError("Guest memory changed in a nested emulator call")
+        idle.clear()
+        owner=memory
+    engine=idle.pop() if idle else Engine(memory,registers,imports,call)
+    active.append(engine)
+    try:
+        result=engine.execute(a)
+    finally:
+        active.pop()
+    idle.append(engine)
+    return result
+
+
+def report_native():
+    print("profile engine_pool",engine_count,guest_calls)
+    for address in native_targets:
+        bindings=[engine.bindings[address] for engine in (*active,*idle)]
+        print("profile x87_native",hex(address),sum(b.hits for b in bindings),
+              sum(b.skipped for b in bindings))

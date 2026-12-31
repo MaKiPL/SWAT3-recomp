@@ -1,0 +1,27 @@
+# Compiled artifacts & generated IR
+*.dylib
+*.o
+*.ll
+*.so
+*.db
+menu/local
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+
+# macOS
+.DS_Store
+._*
+
+# Logs, captures & secrets
+*.log
+*.key
+
+# Game assets (never commit)
+SWAT3/
+*.res
+*.exe
+*.dll

@@ -1,0 +1,61 @@
+"""Summarize private mission logs without printing game diagnostics."""
+import argparse
+from pathlib import Path
+
+
+def summarize(path):
+    samples = {}
+    raster = {}
+    totals = None
+    inline_metal_ns = None
+    clean_exit = False
+    with path.open() as log:
+        for line in log:
+            if line.startswith("sample "):
+                _, frame, draws, _, _, seconds = line.split()
+                samples[int(frame)] = (int(draws), float(seconds))
+            elif line.startswith("cpu_raster "):
+                _, frame, seconds = line.split()
+                raster[int(frame)] = float(seconds)
+            elif line.startswith("profile emu_calls "):
+                _, _, calls, _, emu_ns, _, metal_ns = line.split()
+                totals = int(calls), int(emu_ns), int(metal_ns)
+            elif line.startswith("profile inline_metal_frame_ns "):
+                inline_metal_ns = int(line.split()[-1])
+            elif line.startswith("RESULT ") and line.split()[2:] == ["True", "stop", "0x0"]:
+                clean_exit = True
+    expected = range(5, 151, 5)
+    if not clean_exit or (totals is None and inline_metal_ns is None) or any(i not in samples or i not in raster for i in expected):
+        raise ValueError(f"{path.name}: brak kompletnego przebiegu misji")
+
+    first, last = 5, 150
+    frames = last - first
+    initial_draws, start = samples[first]
+    final_draws, end = samples[last]
+    wall = end - start
+    rates = [5 / (samples[i + 5][1] - samples[i][1]) for i in range(first, last, 5)]
+    raster_ms = (raster[last] - raster[first]) * 1000 / frames
+    print(
+        f"{path.name}: {frames / wall:.2f} FPS, minimum {min(rates):.2f} FPS / 5 klatek, "
+        f"{(final_draws - initial_draws) / frames:.0f} rysowań/klatkę"
+    )
+    if totals is None:
+        print(
+            f"  ms/klatkę: razem {wall * 1000 / frames:.2f}, rasteryzacja {raster_ms:.2f}, "
+            f"prezentacja {inline_metal_ns / 1e6 / frames:.2f}"
+        )
+        return
+    calls, emu_ns, metal_ns = totals
+    emu_ms = emu_ns / 1e6 / frames
+    metal_ms = metal_ns / 1e6 / frames
+    print(
+        f"  ms/klatkę: razem {wall * 1000 / frames:.2f}, emu_start {emu_ms:.2f} "
+        f"(w tym rasteryzacja {raster_ms:.2f}), prezentacja {metal_ms:.2f}"
+    )
+    print(f"  wywołania emu_start na klatkę: {calls / frames:.0f}")
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("logs", nargs="+", type=Path)
+for path in parser.parse_args().logs:
+    summarize(path)
