@@ -2,6 +2,8 @@
 
 `sh play.sh "/ścieżka/do/SWAT3" --benchmark` odtwarza sekwencję wejścia w pierwszej misji. Pomiar obejmuje 145 odstępów między klatkami.
 
+Domyślny benchmark pomija filmy i uruchamia misję N w kościele św. Dymitra. Pierwszy pełny przebieg dał 21,77 FPS średnio i 15,81 FPS w najwolniejszym ruchomym oknie pięciu klatek. Średnio na klatkę przypadły 1323 wywołania rysowania. Poniższa tabela dotyczy wcześniejszego scenariusza.
+
 | Wariant | Średnia | Minimum w ruchomym oknie 5 klatek | P95 klatki | Najwolniejsza klatka |
 | --- | ---: | ---: | ---: | ---: |
 | Wariant roboczy, przebieg 1 | 37,67 FPS | 30,69 FPS | 32,56 ms | 55,36 ms |

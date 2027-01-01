@@ -89,7 +89,7 @@ def movie_streams(probe, path):
 
 
 def play(path, output=None):
-    if not path or os.getenv("SWAT_ISOLATE"):
+    if not path or os.getenv("SWAT_ISOLATE") or os.getenv("SWAT_TEST_EVENTS"):
         return
     ffmpeg, probe = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if not ffmpeg or not probe:

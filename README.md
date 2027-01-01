@@ -60,6 +60,8 @@ sh play.sh "/path/to/SWAT3" --benchmark > benchmark.log
 python3 benchmark-summary.py benchmark.log
 ```
 
+The benchmark skips movies and runs the Saint Dimitri Holy Trinity Church mission (Mission N).
+
 To run the reference baseline, use `sh play.sh "/path/to/SWAT3" baseline`.
 
 ## Repository layout
