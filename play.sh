@@ -39,9 +39,22 @@ if [ ! -x "$python_bin" ] || [ ! -s "$here/.release-build" ] ||
     sh "$here/setup.sh" "$game"
 fi
 
+if [ "$mode" != baseline ] &&
+   { [ "$here/metal-textures/metal_raster.m" -nt "$here/metal-textures/raster-metal-exact.dylib" ] ||
+     [ "$here/metal-textures/build-metal.sh" -nt "$here/metal-textures/raster-metal-exact.dylib" ]; }; then
+    SWAT3_PYTHON="$python_bin" sh "$here/metal-textures/build-metal.sh"
+fi
+
+compiler="$here/perf-register-batch/llvm-fp"
+if [ "$mode" != baseline ] &&
+   { [ "$compiler/release-targets.txt" -nt "$compiler/target-x87-mapped-host.dylib" ] ||
+     [ "$compiler/release-targets.txt" -nt "$compiler/target-x87-mapped-host.json" ]; }; then
+    SWAT3_PYTHON="$python_bin" sh "$compiler/build-release-targets.sh" "$exe"
+fi
+
 unset SWAT_ISOLATE SWAT_TEST_EVENTS SWAT_CAPTURE SWAT_CAPTURE_DIR SWAT_PROBE SWAT_SLOW_D3D
 unset SWAT_METAL_PAIRED SWAT_NATIVE_PAIRED SWAT_NATIVE_SWEEP SWAT_INTERACTIVE_QOS
-unset SWAT_GUEST_TIMING SWAT_HOST_TRACE SWAT_GC_TRACE SWAT_TEXTURE_TRACE SWAT_READ_INTO
+unset SWAT_GUEST_TIMING SWAT_HOST_TRACE SWAT_GC_TRACE SWAT_TEXTURE_TRACE
 export SWAT_NATIVE_LAYOUT=mapped-host SWAT_TILE_SIZE=8 SWAT_TEXTURE_COMPAT=1
 export SWAT_FAST_WIN32=1 SWAT_FAST_MISC=1 SWAT_CRT_TLS=1 SWAT_NATIVE_CRT=1
 export SWAT_NATIVE_CRT_FAST=1 SWAT_NATIVE_ARENA=1 SWAT_NATIVE_FORMAT=1

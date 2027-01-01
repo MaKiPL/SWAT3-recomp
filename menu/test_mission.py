@@ -26,6 +26,35 @@ class Files(unittest.TestCase):
             self.assertEqual(path.read_bytes(),b'old')
             vfs.overlay.clear()
 
+    def test_zip_archive_shared_with_independent_readonly_handles(self):
+        import io
+        import zipfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            path = directory / "Scenes.res"
+            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("scene.txt", b"scene data")
+            self.addCleanup(vfs.archive_data.pop, path, None)
+            with patch.dict("os.environ", {"SWAT3_RAM_ARCHIVES": "1"}):
+                first, error = vfs.open_virtual(directory, b"SCENES.RES", 0x80000000, 3)
+                second, _ = vfs.open_virtual(directory, b"Scenes.res", 0x80000000, 3)
+            self.assertEqual(error, 0)
+            with first, second:
+                self.assertIn(path, vfs.archive_data)
+                self.assertEqual(first.read(4), b"PK\x03\x04")
+                self.assertEqual(second.tell(), 0)
+                data = bytearray(4)
+                self.assertEqual(second.readinto(data), 4)
+                self.assertEqual(data, b"PK\x03\x04")
+                self.assertFalse(first.writable())
+                with self.assertRaises(io.UnsupportedOperation):
+                    first.write(b"changed")
+                first.seek(0)
+                with zipfile.ZipFile(first) as archive:
+                    self.assertEqual(archive.read("scene.txt"), b"scene data")
+
 class Graphics(unittest.TestCase):
     def test_depth(self):
         buf=bytearray(4096)

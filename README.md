@@ -49,6 +49,10 @@ sh play.sh "/path/to/SWAT3"
 
 If the game is in a sibling folder named `SWAT3`, running `sh play.sh` is enough. On first launch the script installs dependencies and compiles the port locally from your GOG executable. Later launches reuse that build. Enter your own CD key in the macOS prompt when asked. After the game accepts it, the launcher saves it as `swat3.key` next to `swat.exe` for later launches.
 
+The game loads ZIP-backed resource archives into RAM on first open and reuses the compressed bytes across file handles. Set `SWAT3_RAM_ARCHIVES=0` to stream them from disk.
+
+On macOS you can set `SWAT_METAL_CACHE=1` to persist Metal compute pipeline archives in `metal-textures/.pipeline-cache`. The archive is specific to the shader, GPU and tile size. Metal still loads the shader source. The option is off by default because warm runs on the test Mac showed no meaningful initialization speedup.
+
 For game audio, install SDL2 (for example, `brew install sdl2`). For movies, install FFmpeg with `ffmpeg` and `ffprobe` available on your PATH (for example, `brew install ffmpeg`). Movies play in the game window. Press Esc or click to skip a movie.
 
 The mouse is captured for relative camera movement in 3D gameplay. Menus use the regular cursor, and switching away from the game releases it.

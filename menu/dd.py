@@ -69,7 +69,12 @@ def blit(buf,rd,arg,fast=False):
     else:l,t,r,b=rect(arg(2),dw,dh)
     if not (0<=l<r<=dw and 0<=t<b<=dh):return 0x80070057
     if src and not (0<=x<x1<=sw and 0<=y<y1<=sh):return 0x80070057
-    if src in keys and (arg(6)&1 if fast else arg(5)&0x8000) and r-l==x1-x and b-t==y1-y and s!=d:
+    keyed = src in keys and (arg(6)&1 if fast else arg(5)&0x8000)
+    if src and not keyed and s!=d and l==x==0 and r==dw==x1==sw and b-t==y1-y:
+        # Full-width, unscaled rows in distinct surfaces are contiguous.
+        buf[d+2*t*dw:d+2*b*dw]=buf[s+2*y*sw:s+2*y1*sw]
+        return 0
+    if keyed and r-l==x1-x and b-t==y1-y and s!=d:
         import ctypes as C
         from screen import lib
         addr=C.addressof(C.c_char.from_buffer(buf))
@@ -77,7 +82,11 @@ def blit(buf,rd,arg,fast=False):
         return 0
     if not src:
         color=rd(arg(6)+80)&65535 if arg(6) else 0
-        row=struct.pack('<H',color)*(r-l)
+        pixel=struct.pack('<H',color)
+        if l==0 and r==dw:
+            buf[d+2*t*dw:d+2*b*dw]=pixel*(dw*(b-t))
+            return 0
+        row=pixel*(r-l)
     for j in range(t,b):
         if src:
             start=s+2*(sw*(y+(j-t)*(y1-y)//(b-t))+x)
@@ -85,7 +94,7 @@ def blit(buf,rd,arg,fast=False):
             if r-l!=x1-x:
                 row=b''.join(row[k:k+2] for k in (2*(i*(x1-x)//(r-l)) for i in range(r-l)))
         a=d+2*(j*dw+l)
-        if src in keys and (arg(6)&1 if fast else arg(5)&0x8000):
+        if keyed:
             lo,hi=keys[src]
             pixels=memoryview(row).cast("H")
             old=memoryview(buf)[a:a+len(row)].cast("H")

@@ -1,6 +1,7 @@
 import resource
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 import ctypes as C,sys,struct,pefile,hashlib,sqlite3,traceback
+from mmap import mmap, ACCESS_WRITE
 from pathlib import Path
 game=Path(sys.argv[1])
 exe=next((path for path in game.iterdir() if path.name.lower()=='swat.exe' and path.is_file()), game/'swat.exe')
@@ -11,7 +12,9 @@ db=sqlite3.connect('file:../recompiler/recompiler.db?mode=ro',uri=True)
 names={a:(name,reason) for a,name,reason in db.execute('select va,name,reason from functions')}
 lib=C.CDLL(str(Path('start.dylib').resolve()))
 extra=C.CDLL(str(Path('extra.dylib').resolve()))
-B=bytearray(384<<20)
+# Back guest pages on demand. The full address range remains contiguous for the
+# native code and Unicorn, including the initially zeroed heap and surfaces.
+B=mmap(-1,384<<20,access=ACCESS_WRITE)
 image=p.get_memory_mapped_image()
 B[0x400000:0x400000+len(image)]=image
 M=(C.c_char*len(B)).from_buffer(B)
@@ -19,10 +22,17 @@ R=(C.c_uint32*31)()
 R[8],R[11],R[29],R[30]=0x10000,0x37f,256<<20,0x800000
 def rd(a):return struct.unpack_from('<I',B,a)[0]
 def wr(a,v):struct.pack_into('<I',B,a,v&0xffffffff)
-def string(a):return bytes(B[a:B.index(0,a,min(a+4096,len(B)))])
+def string(a):
+    end=B.find(b'\0',a,min(a+4096,len(B)))
+    if end<0:raise ValueError("Unterminated guest string")
+    return B[a:end]
 def put(a,b):
     assert a and a+len(b)<=len(B)
     B[a:a+len(b)]=b
+def read_guest(stream, address, count):
+    assert 0<address<=len(B)
+    with memoryview(B)[address:address+count] as target:
+        return stream.readinto(target)
 wr(R[8],-1)
 imports={}
 for t in p.DIRECTORY_ENTRY_IMPORT:
@@ -181,7 +191,7 @@ def run(a):
         n=arg(5) or size
         ptr=arena.malloc(n) if 0<n<=size else 0
         if ptr:
-            f.seek(arg(4));put(ptr,f.read(n));views.add(ptr)
+            f.seek(arg(4));read_guest(f,ptr,n);views.add(ptr)
         f.seek(pos)
         return back(ptr,5)
     if name=='UnmapViewOfFile':
@@ -445,8 +455,8 @@ def run(a):
         return back(n,2)
     if name=='SetFilePointer':return back(files[arg(1)].seek(C.c_int32(arg(2)).value,arg(4)),4)
     if name=='ReadFile':
-        b=files[arg(1)].read(min(arg(3),len(B)-arg(2)))
-        put(arg(2),b);wr(arg(4),len(b));return back(1,5)
+        count=read_guest(files[arg(1)],arg(2),arg(3))
+        wr(arg(4),count);return back(1,5)
     if name=='WriteFile':
         f=files.get(arg(1))
         n=arg(3)

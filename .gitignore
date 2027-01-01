@@ -34,3 +34,5 @@ SWAT3/
 /recompiler/dynamic.txt
 /recompiler/report.json
 /perf-register-batch/llvm-fp/target-x87-mapped-host.json
+
+/metal-textures/.pipeline-cache/

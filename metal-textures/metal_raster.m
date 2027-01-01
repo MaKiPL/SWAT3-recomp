@@ -1,5 +1,6 @@
 #import <Metal/Metal.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -18,6 +19,45 @@ static id<MTLComputePipelineState> cached_pipelines[3];
 static id<MTLLibrary> shader_library;
 static id<MTLBuffer> staging[6];
 static uint32_t tile_size=16;
+static NSString *archive_directory;
+
+static id<MTLComputePipelineState> load_pipeline(id<MTLFunction> kernel, unsigned size) {
+    if (!archive_directory) return [device newComputePipelineStateWithFunction:kernel error:nil];
+
+    NSString *name = [NSString stringWithFormat:@"%llu-%u.metalar", device.registryID, size];
+    NSURL *url = [NSURL fileURLWithPath:[archive_directory stringByAppendingPathComponent:name]];
+    MTLComputePipelineDescriptor *pipeline_desc = [MTLComputePipelineDescriptor new];
+    pipeline_desc.computeFunction = kernel;
+    MTLBinaryArchiveDescriptor *archive_desc = [MTLBinaryArchiveDescriptor new];
+    archive_desc.url = url;
+    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:archive_desc error:nil];
+    if (archive) {
+        pipeline_desc.binaryArchives = @[archive];
+        id<MTLComputePipelineState> cached =
+            [device newComputePipelineStateWithDescriptor:pipeline_desc
+                                                 options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                              reflection:nil error:nil];
+        if (cached) return cached;
+    }
+
+    id<MTLComputePipelineState> compiled = [device newComputePipelineStateWithFunction:kernel error:nil];
+    if (compiled) {
+        pipeline_desc.binaryArchives = @[];
+        archive_desc.url = nil;
+        archive = [device newBinaryArchiveWithDescriptor:archive_desc error:nil];
+        if ([archive addComputePipelineFunctionsWithDescriptor:pipeline_desc error:nil]) {
+            // Publish only a complete archive. A later launch can retry after any write failure.
+            NSURL *temporary = [[url URLByDeletingLastPathComponent]
+                URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+            if ([archive serializeToURL:temporary error:nil]) {
+                rename(temporary.fileSystemRepresentation, url.fileSystemRepresentation);
+            }
+            [[NSFileManager defaultManager] removeItemAtURL:temporary error:nil];
+        }
+    }
+    return compiled;
+}
+
 static id<MTLComputePipelineState> pipeline_for_tile(unsigned size) {
     unsigned index=size==8 ? 0 : size==16 ? 1 : 2;
     if (cached_pipelines[index]) return cached_pipelines[index];
@@ -27,7 +67,7 @@ static id<MTLComputePipelineState> pipeline_for_tile(unsigned size) {
     id<MTLFunction> kernel=[shader_library newFunctionWithName:@"raster_tiles"
                                                 constantValues:values error:&error];
     if (!kernel) return nil;
-    cached_pipelines[index]=[device newComputePipelineStateWithFunction:kernel error:&error];
+    cached_pipelines[index]=load_pipeline(kernel, size);
     return cached_pipelines[index];
 }
 int set_tile_size(unsigned size) {
@@ -41,11 +81,12 @@ int set_tile_size(unsigned size) {
     return 0;
 }
 
-int configure_raster(const char *library_path) {
+int configure_raster_cached(const char *library_path, const char *cache_path) {
     @autoreleasepool {
         for (unsigned i=0; i<6; ++i) staging[i]=nil;
         device = MTLCreateSystemDefaultDevice();
         if (!device) return 1;
+        archive_directory = cache_path ? [NSString stringWithUTF8String:cache_path] : nil;
         NSError *error = nil;
         NSString *source = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:library_path]
                                                    encoding:NSUTF8StringEncoding error:&error];
@@ -66,6 +107,10 @@ int configure_raster(const char *library_path) {
         queue = [device newCommandQueue];
         return pipeline && queue ? 0 : 4;
     }
+}
+
+int configure_raster(const char *library_path) {
+    return configure_raster_cached(library_path, NULL);
 }
 
 // The adapter waits for completion before returning, so each slot is reusable.

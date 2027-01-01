@@ -1,5 +1,7 @@
-from pathlib import Path
 import fnmatch
+import io
+import os
+
 def resolve(root,b):
     s=b.decode('cp1252').replace('\\','/')
     if s.lower().startswith('c:/swat3/'):s=s[9:]
@@ -27,8 +29,55 @@ def resource_paths(root,section,key,configured):
                      if (root/n.decode()).is_file())
 
 # Overlay for temporary scene data and game writes. Never write to the installation.
-import io
 overlay={}
+archive_data={}
+
+
+class ArchiveReader(io.BytesIO):
+    """An independent read-only handle over shared compressed bytes."""
+
+    def writable(self):
+        return False
+
+    def write(self, data):
+        raise io.UnsupportedOperation("archive is read-only")
+
+    def writelines(self, lines):
+        raise io.UnsupportedOperation("archive is read-only")
+
+    def truncate(self, size=None):
+        raise io.UnsupportedOperation("archive is read-only")
+
+    def getbuffer(self):
+        raise io.UnsupportedOperation("archive is read-only")
+
+
+def open_readonly(path):
+    if path.suffix.casefold() not in (".res", ".zip") or os.getenv("SWAT3_RAM_ARCHIVES") == "0":
+        return path.open("rb")
+    data = archive_data.get(path)
+    if data is not None:
+        return ArchiveReader(data)
+
+    stream = path.open("rb")
+    try:
+        is_zip = stream.read(4) in (b"PK\x03\x04", b"PK\x05\x06")
+        stream.seek(0)
+        if not is_zip:
+            return stream
+        try:
+            data = stream.read()
+        except MemoryError:
+            stream.seek(0)
+            return stream
+        archive_data[path] = data
+    except BaseException:
+        stream.close()
+        raise
+
+    stream.close()
+    return ArchiveReader(data)
+
 def relative(name):
     name=name.lower().replace(b'\\',b'/')
     return name[9:] if name.startswith(b'c:/swat3/') else name
@@ -47,5 +96,5 @@ def open_virtual(root,name,access,mode):
         stream=overlay[key]
         stream.seek(0)
     else:
-        stream=path.open('rb')
+        stream=open_readonly(path)
     return stream,183 if exists and mode in (2,4) else 0

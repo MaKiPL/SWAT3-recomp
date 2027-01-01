@@ -1,4 +1,5 @@
 """Measure runtime boundaries while running the existing mission benchmark."""
+import hashlib
 import json
 import os
 import fallback_pooled as fallback_x87
@@ -59,7 +60,22 @@ d3d.raster.call_raster_native.restype = None
 d3d.raster.flush_metal.restype = None
 d3d.raster.draw_seconds.restype = C.c_double
 d3d.raster.configure_raster.argtypes = [C.c_char_p]
-if d3d.raster.configure_raster(bytes(raster_location / "raster.metal")):
+shader_path = raster_location / "raster.metal"
+configure = getattr(d3d.raster, "configure_raster_cached", None)
+if configure and os.getenv("SWAT_METAL_CACHE") == "1":
+    # Metal validates archive compatibility with the current GPU and driver.
+    version = hashlib.sha256(shader_path.read_bytes()).hexdigest()
+    archive_dir = raster_location / ".pipeline-cache" / version
+    try:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        archive_dir = None
+    configure.argtypes = [C.c_char_p, C.c_char_p]
+    configure.restype = C.c_int
+    status = configure(os.fsencode(shader_path), os.fsencode(archive_dir) if archive_dir else None)
+else:
+    status = d3d.raster.configure_raster(os.fsencode(shader_path))
+if status:
     raise RuntimeError("Cannot initialize the Metal rasterizer")
 d3d.raster.enable_raster_audit()
 sys.modules["fallback"] = fallback_x87
@@ -255,18 +271,6 @@ new_dispatch="""    if texture_compat and name=='DEV_40':
 if any(source.count(hook)!=1 for hook in (old_lookup,old_bind,old_dispatch)):
     raise RuntimeError("The reference dispatch has changed")
 source=source.replace(old_dispatch,new_dispatch)
-if os.getenv("SWAT_READ_INTO")=="1":
-    old_read = """        b=files[arg(1)].read(min(arg(3),len(B)-arg(2)))
-        put(arg(2),b);wr(arg(4),len(b));return back(1,5)"""
-    new_read = """        stream,dest,requested=files[arg(1)],arg(2),arg(3)
-        if 0 < dest <= len(B):
-            with memoryview(B)[dest:dest+requested] as target:
-                count=stream.readinto(target)
-            wr(arg(4),count)
-            return back(1,5)"""
-    if source.count(old_read)!=1:
-        raise RuntimeError("The reference ReadFile has changed")
-    source=source.replace(old_read,new_read+"\n"+old_read)
 fast_win32=None
 if os.getenv("SWAT_FAST_WIN32")=="1":
     import fast_win32

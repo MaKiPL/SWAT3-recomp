@@ -2,6 +2,23 @@
 
 `sh play.sh "/ścieżka/do/SWAT3" --benchmark` odtwarza sekwencję wejścia w pierwszej misji. Pomiar obejmuje 145 odstępów między klatkami.
 
+## Rozruch i misja N po rekompilacji rozpakowywania
+
+Pomiar od startu procesu gry, po przygotowaniu bibliotek. Benchmark pomija filmy. Czas do misji obejmuje automatyczną nawigację po menu i ładowanie poziomu.
+
+| Wariant | Pierwsza klatka interfejsu | Pierwsza klatka misji | Średnia FPS w misji N |
+| --- | ---: | ---: | ---: |
+| Kontrola, wcześniejsze procedury i ZIP-y strumieniowane z SSD | 40,91 s | 76,90 s | 22,41 |
+| Cztery nowe procedury ARM64 i ZIP-y w RAM-ie, przebieg 1 | 14,36 s | 42,67 s | 21,92 |
+| Cztery nowe procedury ARM64 i ZIP-y w RAM-ie, przebieg 2 | 13,57 s | 41,77 s | 16,09 |
+| Cztery nowe procedury ARM64 i ZIP-y strumieniowane z SSD | 12,18 s | 40,66 s | 19,93 |
+
+Na tym zestawie gra otworzyła 18 archiwów, razem około 560 MiB skompresowanych danych. Przy rozgrzanej pamięci podręcznej systemu wcześniejszy odczyt całości do RAM-u kosztował około 1–2 s. Cztery procedury ARM64 obsługują rozpakowywanie oraz budowanie indeksów zasobów. Wyniki klatek różniły się między powtórzeniami, przy czasie rasteryzacji około 5,3–5,4 ms na klatkę. Szerszy zestaw nowych procedur osiągnął 4,00 FPS i wywołał 1,37 mln przejść z biblioteki ARM64 do hosta w oknie pomiarowym. Wydanie używa czterech procedur rozruchowych.
+
+Pięć prób inicjalizacji Metal dało medianę około 53 ms zarówno ze świeżo wczytanym archiwum pipeline’u, jak i z wyłączonym archiwum. Utworzenie archiwum przy pierwszym uruchomieniu zajęło 92 ms łącznie z inicjalizacją. Cache można włączyć przez `SWAT_METAL_CACHE=1`.
+
+## Wcześniejsze pomiary
+
 Domyślny benchmark pomija filmy i uruchamia misję N w kościele św. Dymitra. Pierwszy pełny przebieg dał 21,77 FPS średnio i 15,81 FPS w najwolniejszym ruchomym oknie pięciu klatek. Średnio na klatkę przypadły 1323 wywołania rysowania. Poniższa tabela dotyczy wcześniejszego scenariusza.
 
 | Wariant | Średnia | Minimum w ruchomym oknie 5 klatek | P95 klatki | Najwolniejsza klatka |

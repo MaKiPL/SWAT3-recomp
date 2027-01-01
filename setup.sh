@@ -48,10 +48,5 @@ sh metal-raster/build-metal.sh
 sh metal-textures/build-metal.sh
 sh metal-raster/build-native-runtime.sh
 sh perf-register-batch/build-perf-tools.sh
-compiler=perf-register-batch/llvm-fp
-set --
-while IFS= read -r option; do
-    set -- "$@" "$option"
-done < "$compiler/release-targets.txt"
-"$SWAT3_PYTHON" "$compiler/build_candidates.py" "$exe" menu "$compiler/target-x87-mapped-host.dylib" "$@"
+sh perf-register-batch/llvm-fp/build-release-targets.sh "$exe"
 shasum -a 256 < "$exe" > .release-build
