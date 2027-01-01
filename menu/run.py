@@ -206,7 +206,7 @@ def run(a):
     if name=='DirectSoundCreate' or name.startswith(('SoundDevice_','SoundBuffer_')):
         return sound_device.call(name,arg,back)
     if name=='CoCreateInstance' or name.startswith('Movie'):
-        return movie.call(name,ret,arg,back,wr,rd,put,B,game)
+        return movie.call(name,ret,arg,back,wr,rd,put,B,game,sound_device.output)
     if name=='MultiByteToWideChar':
         src=string(arg(3))+bytes(1) if arg(4)==0xffffffff else bytes(B[arg(3):arg(3)+arg(4)])
         data=src.decode('cp1252','replace').encode('utf-16le')

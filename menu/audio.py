@@ -102,6 +102,12 @@ class PCMOutput:
     def queued_bytes(self):
         return self.sdl.SDL_GetQueuedAudioSize(self.device)
 
+    def pause(self, paused):
+        self.sdl.SDL_PauseAudioDevice(self.device, int(paused))
+
+    def clear(self):
+        self.sdl.SDL_ClearQueuedAudio(self.device)
+
     def queue(self, samples):
         if len(samples) % self.frame_size:
             raise ValueError("Incomplete PCM output frame")
