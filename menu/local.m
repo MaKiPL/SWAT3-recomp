@@ -4,9 +4,9 @@ int main(){@autoreleasepool{
  [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
  [app finishLaunching];
  NSAlert *a=[NSAlert new];
- a.messageText=@"SWAT 3 — lokalny test ARM64";
- a.informativeText=@"Wpisz swój klucz CD w pięciu polach bez kresek. Zostanie przekazany lokalnie do kodu gry. Test przechowuje dane wyłącznie w pamięci procesu.";
- [a addButtonWithTitle:@"Uruchom"];[a addButtonWithTitle:@"Anuluj"];
+ a.messageText=@"SWAT 3";
+ a.informativeText=@"Enter your CD key in the five fields. The key stays in memory for this session.";
+ [a addButtonWithTitle:@"Play"];[a addButtonWithTitle:@"Cancel"];
  NSView *v=[[NSView alloc]initWithFrame:NSMakeRect(0,0,490,34)];
  NSMutableArray *fields=[NSMutableArray array];
  for(int i=0;i<5;i++){

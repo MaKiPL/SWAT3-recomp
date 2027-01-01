@@ -1,14 +1,14 @@
 """Binary64 approximation. Guest state words 10,11,12..27: depth,CW,8 doubles."""
 from capstone.x86_const import X86_OP_MEM as MEM,X86_OP_REG as REG
 
-def translate(i,put,val,loc,op,load,store,Skip):
+def translate(i,put,val,loc,op,load,store,Skip,known_depth=None):
     m=i.mnemonic
     args=i.operands
     if m=='wait':return
     if i.addr_size!=4:raise Skip('fp-address')
     depth=val('getelementptr i32, ptr %r, i32 10')
     cw=val('getelementptr i32, ptr %r, i32 11')
-    n=load(depth)
+    n=load(depth) if known_depth is None else known_depth
     tag=f'{i.address:x}'
     def guard(test,s):
         put(f'br i1 {test}, label %ok{tag}_{s}, label %bad{tag}_{s}')
@@ -24,7 +24,8 @@ def translate(i,put,val,loc,op,load,store,Skip):
         base=val('getelementptr i32, ptr %r, i32 12')
         return val(f'getelementptr double, ptr {base}, i32 {offset}')
     def st(k):
-        guard(val(f'icmp ugt i32 {n}, {k}'),str(len(guards)))
+        if known_depth is None:
+            guard(val(f'icmp ugt i32 {n}, {k}'),str(len(guards)))
         guards.append(k)
         return slot(op('sub',n,k+1))
     guards=[]
@@ -55,7 +56,8 @@ def translate(i,put,val,loc,op,load,store,Skip):
         return
     if m in ('fld','fild','fld1','fldz'):
         x={'fld1':'1.0','fldz':'0.0'}.get(m) or source(args[0],m=='fild')
-        guard(val(f'icmp ult i32 {n}, 8'),'push')
+        if known_depth is None:
+            guard(val(f'icmp ult i32 {n}, 8'),'push')
         save(slot(n),x)
         store(depth,op('add',n,1))
         return
@@ -86,6 +88,24 @@ def translate(i,put,val,loc,op,load,store,Skip):
             x=val(f'fptrunc double {a} to float')
             put(f'store float {x}, ptr {mem(o)}, align 1')
         else:raise Skip('fp-width')
+    elif m=='fistp' and args[0].size==4:
+        control=load(cw)
+        guard(val(f'icmp ne i32 {op("and",control,1)}, 0'),'int-mask')
+        mode=op('and',control,3072)
+        rounded=val(f'call double @llvm.roundeven.f64(double {a})')
+        for bits, fn in ((1024,'floor'),(2048,'ceil'),(3072,'trunc')):
+            condition=val(f'icmp eq i32 {mode}, {bits}')
+            candidate=val(f'call double @llvm.{fn}.f64(double {a})')
+            rounded=val(f'select i1 {condition}, double {candidate}, double {rounded}')
+        low=val(f'fcmp oge double {rounded}, 0xC1E0000000000000')
+        high=val(f'fcmp olt double {rounded}, 0x41E0000000000000')
+        valid=val(f'and i1 {low}, {high}')
+        safe=val(f'select i1 {valid}, double {rounded}, double 0.0')
+        integer=val(f'fptosi double {safe} to i32')
+        result=val(f'select i1 {valid}, i32 {integer}, i32 -2147483648')
+        store(mem(args[0]),result)
+        invalid=val(f'select i1 {valid}, i32 0, i32 1')
+        store(status,op('or',load(status),invalid))
     elif m=='fistp' and args[0].size==8:
         mode=op('and',load(cw),3072)
         guard(val(f'icmp eq i32 {mode}, 3072'),'round')
@@ -113,7 +133,7 @@ def translate(i,put,val,loc,op,load,store,Skip):
         upper=val(f'fcmp olt double {a}, 0x43E0000000000000')
         lower=val(f'fcmp ogt double {a}, 0xC3E0000000000000')
         guard(val(f'and i1 {upper}, {lower}'),'trig-range')
-        if m=='fsincos':
+        if m=='fsincos' and known_depth is None:
             guard(val(f'icmp ult i32 {n}, 8'),'trig-push')
         if m in ('fsin','fsincos'):
             save(top,val(f'call double @llvm.sin.f64(double {a})'))
@@ -134,6 +154,12 @@ def translate(i,put,val,loc,op,load,store,Skip):
         save(destination,val(f'{operation} double {left}, {right}'))
         store(depth,op('sub',n,1))
         return
+    elif m in ('fiadd','fisub','fisubr','fimul','fidiv','fidivr') and len(args)==1:
+        left,right=a,source(args[0],integer=True)
+        if m.endswith('r'):
+            left,right=right,left
+        operation='f'+m[2:].rstrip('r')
+        save(top,val(f'{operation} double {left}, {right}'))
     elif m in ('fadd','fsub','fsubr','fmul','fdiv','fdivr'):
         if len(args)==1:
             destination=top

@@ -28,6 +28,11 @@ idle=[]
 engine_count=0
 guest_calls=0
 native_library=None
+native_crt=None
+fast_win32=None
+native_arena=None
+function_timing=None
+host_trace=None
 
 
 class Binding(C.Structure):
@@ -66,11 +71,24 @@ class Engine:
         cpu.reg_write(UC_X86_REG_FS,8)
         cpu.reg_write(UC_X86_REG_FPCW,0x37f)
         cpu.reg_write(UC_X86_REG_FPTAG,0xffff)
+        if native_crt:
+            status=native_crt.attach_crt(cpu._uch,memory_base,len(memory))
+            if status:
+                raise UcError(status)
         self.initial=cpu.context_save()
         self.batch=RegisterBatch(cpu,IDS,registers)
+        self.fast_calls=fast_win32.attach(cpu,memory,imports) if fast_win32 else {}
         for begin,end in ((0x65d000,0x65d38f),(0x38000,0x38fff),(0,0x7fff)):
-            cpu.hook_add(UC_HOOK_CODE,self.intercept,begin=begin,end=end)
-        for address in CRT:
+            cursor=begin
+            for address in sorted(self.fast_calls):
+                if cursor<=address<=end:
+                    if cursor<address:
+                        cpu.hook_add(UC_HOOK_CODE,self.intercept,begin=cursor,end=address-1)
+                    cursor=address+1
+            if cursor<=end:
+                cpu.hook_add(UC_HOOK_CODE,self.intercept,begin=cursor,end=end)
+        self.heap_bindings=native_arena.attach(cpu,memory) if native_arena else {}
+        for address in CRT-self.heap_bindings.keys():
             cpu.hook_add(UC_HOOK_CODE,self.intercept,begin=address,end=address)
         self.return_hooks=set()
         self.bindings={}
@@ -83,6 +101,8 @@ class Engine:
             if status:
                 raise UcError(status)
             self.bindings[address]=binding
+        if function_timing:
+            function_timing.attach(cpu)
         engine_count+=1
 
     def intercept(self,cpu,address,_size,_data):
@@ -90,7 +110,12 @@ class Engine:
         if name is None and address not in CRT:
             raise RuntimeError(f"unhandled guest call {address:#x}")
         self.batch.read()
-        next_pc=self.call(address)
+        if function_timing:
+            function_timing.finish_epoch()
+        if host_trace:
+            next_pc=host_trace.call(self.call,address,name or hex(address))
+        else:
+            next_pc=self.call(address)
         if not next_pc:
             self.aborted=True
             cpu.emu_stop()
@@ -134,8 +159,13 @@ class Engine:
         except UcError as error:
             print("profile pooled_error",hex(cpu.reg_read(UC_X86_REG_EIP)),hex(address),hex(ret),error)
             raise
+        finally:
+            if function_timing:
+                function_timing.finish_epoch()
         pc=cpu.reg_read(UC_X86_REG_EIP)
         self.batch.read()
+        if any(binding.failed for binding in self.heap_bindings.values()):
+            raise RuntimeError(f"Native heap call failed at {pc:#x}")
         if self.aborted or any(binding.failed for binding in self.bindings.values()):
             return 0
         if pc!=ret or not self.valid_sp(regs[4]):

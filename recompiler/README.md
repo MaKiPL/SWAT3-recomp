@@ -1,13 +1,11 @@
 # SWAT 3 • eksperymentalna rekompilacja v5
 
-Na Apple Silicon z Xcode i Pythonem 3.12 w katalogu batch-v5 na SSD:
+Standardowy build uruchamia `sh play.sh "/ścieżka/do/SWAT3"` z katalogu głównego. Polecenia diagnostyczne poniżej wykonuj w katalogu `recompiler` z aktywnym środowiskiem Pythona:
 
-    python3 -m venv .venv
-    .venv/bin/python -m pip install -r requirements.txt
-    .venv/bin/python batch.py ../../SWAT3/swat.exe
-    .venv/bin/python dependencies.py
-    .venv/bin/python test_fp.py ../../SWAT3/swat.exe
-    .venv/bin/python test_heap.py
+    python batch.py /ścieżka/do/SWAT3/swat.exe
+    python dependencies.py
+    python test_fp.py /ścieżka/do/SWAT3/swat.exe
+    python test_heap.py
 
 test_fp.py uruchamia także test_batch.py. Unicorn wymaga JIT. Testować tylko dołączone scenariusze i właściwy EXE. Nie ma kontroli granic wszystkich dostępów do pamięci. Skrypty bazują na zapisanym indeksie IDA. Baza recompiler.db przechowuje pośredni IR. coverage.tsv podaje status symboli po rozwiązaniu zależności. dynamic.txt wymienia funkcje zależne od dynamicznej dyspozycji. priority.tsv symuluje dostępność całego celu wraz z zależnościami.
 

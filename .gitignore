@@ -25,3 +25,12 @@ SWAT3/
 *.res
 *.exe
 *.dll
+
+# Local recompilation output
+.release-build
+/recompiler/build.key
+/recompiler/calls.tsv
+/recompiler/coverage.tsv
+/recompiler/dynamic.txt
+/recompiler/report.json
+/perf-register-batch/llvm-fp/target-x87-mapped-host.json

@@ -3,10 +3,11 @@ resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 import ctypes as C,sys,struct,pefile,hashlib,sqlite3,traceback
 from pathlib import Path
 game=Path(sys.argv[1])
-raw=(game/'swat.exe').read_bytes()
+exe=next((path for path in game.iterdir() if path.name.lower()=='swat.exe' and path.is_file()), game/'swat.exe')
+raw=exe.read_bytes()
 assert hashlib.sha256(raw).hexdigest()=='038bb1ee8f3554e76ae61452ecec122fb86742bf2a75f9121010f96c693b7737'
 p=pefile.PE(data=raw)
-db=sqlite3.connect('file:../batch-v5/recompiler.db?mode=ro',uri=True)
+db=sqlite3.connect('file:../recompiler/recompiler.db?mode=ro',uri=True)
 names={a:(name,reason) for a,name,reason in db.execute('select va,name,reason from functions')}
 lib=C.CDLL(str(Path('start.dylib').resolve()))
 extra=C.CDLL(str(Path('extra.dylib').resolve()))
@@ -528,8 +529,13 @@ def run(a):
             print('AppKit visible, 9 controls, Cancel')
         if '--local' in sys.argv and not fields:
             print('LOCAL_INPUT',flush=True)
-            from keyfile import payload
-            result=subprocess.CompletedProcess([],0,sys.stdin.buffer.read() if '--pipe' in sys.argv else payload())
+            from keyfile import KEYFILE, payload
+            if '--pipe' in sys.argv:
+                result=subprocess.CompletedProcess([],0,sys.stdin.buffer.read())
+            elif KEYFILE.exists() or KEYFILE.is_symlink():
+                result=subprocess.CompletedProcess([],0,payload())
+            else:
+                result=subprocess.run(['./local'],stdout=subprocess.PIPE)
             if result.returncode==0:
                 fields.update(zip((1043,1048,1049,1050,1051),(x.encode('ascii') for x in json.loads(result.stdout))))
                 send(0x111,1)

@@ -6,16 +6,21 @@ POP = frozenset(("fstp", "fistp", "fcomp", "faddp", "fsubp", "fsubrp", "fmulp", 
 STATUS_ONLY = frozenset(("fnstsw", "fldcw", "fnstcw"))
 
 
-def x87_boundaries(entry, code, stack_returns=None, return_depth=0):
+def x87_boundaries(entry, code, signatures=None, return_depth=0, input_depth=0, known_depths=None):
     """Require an empty FPU stack at entry, external calls and returns."""
-    stack_returns = stack_returns or {}
-    pending = [(entry, 0)]
+    signatures = signatures or {}
+    pending = [(entry, input_depth)]
     visited = set()
     while pending:
         address, depth = pending.pop()
         if (address, depth) in visited:
             continue
         visited.add((address, depth))
+        if known_depths is not None:
+            if address not in known_depths:
+                known_depths[address]=depth
+            elif known_depths[address]!=depth:
+                known_depths[address]=None
         instruction = code[address]
         opcode = instruction.mnemonic
         if opcode == "ret":
@@ -23,11 +28,13 @@ def x87_boundaries(entry, code, stack_returns=None, return_depth=0):
                 return f"ret at {address:#x} with x87 depth {depth}"
             continue
         if opcode == "call":
-            if depth:
-                return f"call at {address:#x} with x87 depth {depth}"
             operand=instruction.operands[0]
-            if operand.type==2:
-                depth+=stack_returns.get(operand.imm,0)
+            signature=signatures.get(operand.imm,(0,0)) if operand.type==2 else (0,0)
+            expected,output=signature[:2]
+            maximum=signature[2] if len(signature)==3 else expected
+            if not expected<=depth<=maximum:
+                return f"call at {address:#x} with x87 depth {depth}, expected {expected}–{maximum}"
+            depth+=output-expected
         if opcode.startswith("f") and opcode not in STATUS_ONLY:
             required = 0 if opcode in PUSH and opcode != "fsincos" else 1
             if opcode in ("fcompp", "fcom", "fcomp") and not instruction.operands:

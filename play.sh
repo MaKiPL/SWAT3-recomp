@@ -2,76 +2,55 @@
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-baseline="${SWAT3_BASELINE_DIR:-$here/menu}"
-python_bin="${SWAT3_PYTHON:-$here/.venv/bin/python}"
-
 case "${1:-}" in
-    -h|--help|help)
-        echo "Użycie: sh play.sh [SCIEZKA_DO_SWAT3] [metal|metal-native-leaves|baseline]"
-        echo "  metal                — rasteryzacja Metal + hook Unicorn (~10,3 FPS, domyślny)"
-        echo "  metal-native-leaves  — Metal + 7 funkcji ARM64 (~11,9 FPS)"
-        echo "  baseline             — oryginalna wersja referencyjna (~6,0 FPS)"
-        exit 0
-        ;;
-    metal|metal-native-leaves|baseline)
-        game="${SWAT3_GAME_DIR:-$(dirname "$here")/SWAT3}"
-        mode="$1"
-        ;;
-    "")
-        game="${SWAT3_GAME_DIR:-$(dirname "$here")/SWAT3}"
-        mode="metal"
-        ;;
-    *)
-        game="$1"
-        mode="${2:-metal}"
-        ;;
+    -h|--help)
+        echo 'Usage: sh play.sh [GOG_GAME_DIR] [--benchmark|baseline]'
+        exit 0 ;;
 esac
-
+game=$(CDPATH= cd -- "${1:-${SWAT3_GAME_DIR:-$here/../SWAT3}}" && pwd)
+mode=${2:-metal}
 case "$mode" in
-    baseline|metal|metal-native-leaves) ;;
-    *)
-        echo "Nieznany tryb: $mode" >&2
-        echo "Użycie: sh play.sh [SCIEZKA_DO_SWAT3] [metal|metal-native-leaves|baseline]" >&2
-        exit 64
-        ;;
+    metal|--benchmark|baseline) ;;
+    *) echo "Unknown mode: $mode" >&2; exit 64 ;;
 esac
-
-if [ ! -x "$python_bin" ]; then
-    echo "Brak środowiska Python: $python_bin" >&2
-    echo "Uruchom najpierw: sh setup.sh" >&2
+exe=$(find "$game" -maxdepth 1 -type f -iname swat.exe -print -quit)
+if [ -z "$exe" ]; then
+    echo "Missing swat.exe in $game" >&2
     exit 1
 fi
-if [ ! -f "$baseline/run.py" ]; then
-    echo "Brak pliku uruchomieniowego: $baseline/run.py" >&2
-    exit 1
-fi
-if [ ! -d "$game" ]; then
-    echo "Brak katalogu z danymi gry: $game" >&2
-    echo "Podaj ścieżkę jako argument: sh play.sh /sciezka/do/SWAT3" >&2
-    exit 1
-fi
-if [ ! -f "$baseline/start.dylib" ] || [ ! -f "$baseline/extra.dylib" ]; then
-    echo "Brak start.dylib lub extra.dylib w katalogu $baseline." >&2
-    echo "Musisz je wygenerować lokalnie z własnego SWAT3.exe (zobacz README.md)." >&2
+if pgrep -f '[r]un\.py|[p]rofile_pooled\.py' >/dev/null; then
+    echo "Close the running SWAT 3 session before launching another." >&2
     exit 1
 fi
 
-if pgrep -f '[r]un\.py|[p]lay_metal\.py|[p]rofile_(runtime|batch|fast_d3d|tlb|blocks|block_time|crt|leaf|inline|neon|function_time|api_time|metal|x87|x87_wide|pooled|native_leaves|llvm_loop|llvm_trace|llvm_stack|llvm_stack_o2|llvm_o2)\.py' >/dev/null; then
-    echo "Wykryto już uruchomioną sesję SWAT 3. Zamknij ją przed startem." >&2
-    exit 1
+python_bin=${SWAT3_PYTHON:-$here/.venv/bin/python}
+if [ ! -x "$python_bin" ] || [ ! -s "$here/.release-build" ] ||
+   [ "$(shasum -a 256 < "$exe")" != "$(cat "$here/.release-build")" ] ||
+   [ ! -f "$here/menu/start.dylib" ] || [ ! -f "$here/menu/extra.dylib" ] ||
+   [ ! -f "$here/menu/display.dylib" ] || [ ! -f "$here/menu/raster.dylib" ] ||
+   [ ! -f "$here/metal-textures/raster-metal-exact.dylib" ] ||
+   [ ! -f "$here/metal-raster/native_crt_format.dylib" ] ||
+   [ ! -f "$here/metal-raster/fast_win32.dylib" ] ||
+   [ ! -f "$here/metal-raster/arena_native.dylib" ] ||
+   [ ! -f "$here/metal-raster/mixed_bridge.dylib" ] ||
+   [ ! -f "$here/perf-register-batch/llvm-fp/target-x87-mapped-host.dylib" ] ||
+   [ ! -f "$here/perf-register-batch/llvm-fp/target-x87-mapped-host.json" ]; then
+    sh "$here/setup.sh" "$game"
 fi
 
-unset SWAT_TEST_EVENTS SWAT_ISOLATE SWAT_CAPTURE SWAT_PROBE SWAT_SLOW_D3D SWAT_METAL_PAIRED SWAT_NATIVE_PAIRED
-echo "Uruchamiam SWAT 3 ($mode)... pierwsze ładowanie (kompilacja shadera Metal) może potrwać kilkanaście sekund."
-
+unset SWAT_ISOLATE SWAT_TEST_EVENTS SWAT_CAPTURE SWAT_CAPTURE_DIR SWAT_PROBE SWAT_SLOW_D3D
+unset SWAT_METAL_PAIRED SWAT_NATIVE_PAIRED SWAT_NATIVE_SWEEP SWAT_INTERACTIVE_QOS
+unset SWAT_GUEST_TIMING SWAT_HOST_TRACE SWAT_GC_TRACE SWAT_TEXTURE_TRACE SWAT_READ_INTO
+export SWAT_NATIVE_LAYOUT=mapped-host SWAT_TILE_SIZE=8 SWAT_TEXTURE_COMPAT=1
+export SWAT_FAST_WIN32=1 SWAT_FAST_MISC=1 SWAT_CRT_TLS=1 SWAT_NATIVE_CRT=1
+export SWAT_NATIVE_CRT_FAST=1 SWAT_NATIVE_ARENA=1 SWAT_NATIVE_FORMAT=1
 case "$mode" in
+    --benchmark)
+        SWAT3_GAME_DIR="$game" SWAT3_BASELINE_DIR="$here/menu" SWAT3_PYTHON="$python_bin" \
+            exec sh "$here/benchmark-mission.sh" metal-pooled ;;
     baseline)
-        exec "$python_bin" -Bu "$baseline/run.py" "$game" --local
-        ;;
-    metal)
-        exec "$python_bin" -Bu "$here/metal-raster/play_metal.py" "$baseline" "$game" --local
-        ;;
-    metal-native-leaves)
-        exec "$python_bin" -Bu "$here/metal-raster/play_metal.py" --native-leaves "$baseline" "$game" --local
-        ;;
+        cd "$here/menu"
+        exec "$python_bin" -Bu run.py "$game" --local ;;
+    *)
+        exec "$python_bin" -Bu "$here/metal-raster/profile_pooled.py" "$here/menu" "$game" --local ;;
 esac

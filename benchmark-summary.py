@@ -8,6 +8,7 @@ def summarize(path):
     raster = {}
     totals = None
     inline_metal_ns = None
+    rolling_five = None
     clean_exit = False
     with path.open() as log:
         for line in log:
@@ -22,6 +23,9 @@ def summarize(path):
                 totals = int(calls), int(emu_ns), int(metal_ns)
             elif line.startswith("profile inline_metal_frame_ns "):
                 inline_metal_ns = int(line.split()[-1])
+            elif line.startswith("profile slow_rolling_five "):
+                _, _, end_frame, duration_ns = line.split()
+                rolling_five = int(end_frame), int(duration_ns)
             elif line.startswith("RESULT ") and line.split()[2:] == ["True", "stop", "0x0"]:
                 clean_exit = True
     expected = range(5, 151, 5)
@@ -39,6 +43,9 @@ def summarize(path):
         f"{path.name}: {frames / wall:.2f} FPS, minimum {min(rates):.2f} FPS / 5 klatek, "
         f"{(final_draws - initial_draws) / frames:.0f} rysowań/klatkę"
     )
+    if rolling_five:
+        end_frame, duration_ns = rolling_five
+        print(f"  minimum w ruchomym oknie: {5e9 / duration_ns:.2f} FPS, klatki {end_frame-4}–{end_frame}")
     if totals is None:
         print(
             f"  ms/klatkę: razem {wall * 1000 / frames:.2f}, rasteryzacja {raster_ms:.2f}, "

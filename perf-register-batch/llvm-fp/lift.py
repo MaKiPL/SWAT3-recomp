@@ -1,18 +1,19 @@
 import x87
+from flag_joins import compare_joins
 """Conservative i386 subset. Return the guest continuation PC, not host pointer."""
 from capstone.x86_const import X86_OP_MEM as MEM,X86_OP_REG as REG,X86_OP_IMM as IMM
 
 REGS='eax ecx edx ebx esp ebp esi edi'.split()
 CC=dict(je='eq',jne='ne',jb='ult',jae='uge',ja='ugt',jbe='ule',jl='slt',jle='sle',jg='sgt',jge='sge')
 # x87 operations here affect the FPU status word, not integer condition flags.
-FLAG_TRANSPARENT = frozenset(('mov','movsx','movzx','lea','push','pop','nop','wait',
+FLAG_TRANSPARENT = frozenset(('mov','movsx','movzx','lea','push','pop','nop','wait','xchg','movsb','movsw','movsd',
     'fld','fild','fld1','fldz','fldcw','fnstcw','fnstsw','fst','fstp','fistp',
     'fadd','fsub','fsubr','fmul','fdiv','fdivr','faddp','fsubp','fsubrp',
     'fmulp','fdivp','fdivrp','fcom','fcomp','fcompp','fchs','fabs','fxch',
     'fsqrt','fsin','fcos','fsincos'))
 class Skip(Exception): pass
 
-def lift(start,code):
+def lift(start,code,known_depths=None):
     lines=[f'define i32 @f{start:x}(ptr %m, ptr noalias %r) {{']
     def put(s):lines.append('  '+s)
     def val(s):
@@ -65,6 +66,9 @@ def lift(start,code):
         store(regs['esp'],op('add',x,n))
         return a
     def label(a):return f'%b{a:x}'
+    joined_inputs, joined_branches = compare_joins(start,code,FLAG_TRANSPARENT,CC)
+    predicates = {CC[code[address].mnemonic] for address in joined_branches}
+    flag_slots = {pred: val('alloca i1') for pred in sorted(predicates)}
     put('br label '+label(start))
     targets={i.operands[0].imm for i in code.values() if i.mnemonic.startswith('j') and i.operands[0].type==IMM}
     pending={}
@@ -76,6 +80,10 @@ def lift(start,code):
         args=i.operands
         nxt=pc+i.size
         if 0x66 in i.prefix and m in ('ret','leave'):raise Skip('stack16')
+        if pc in joined_branches:
+            condition=val(f'load i1, ptr {flag_slots[CC[m]]}, align 1')
+            put(f'br i1 {condition}, label {label(args[0].imm)}, label {label(nxt)}')
+            continue
         if pc in pending:
             put(f'br i1 {pending[pc]}, label {label(args[0].imm)}, label {label(nxt)}')
             continue
@@ -108,7 +116,8 @@ def lift(start,code):
             put('br label '+label(nxt))
             continue
         if m.startswith('f') or m=='wait':
-            x87.translate(i,put,val,loc,op,load,store,Skip)
+            x87.translate(i,put,val,loc,op,load,store,Skip,
+                          known_depths.get(pc) if known_depths else None)
             put('br label '+label(nxt))
             continue
         if i.addr_size!=4 or any(o.size not in (1,2,4) for o in args):raise Skip('width:'+m)
@@ -135,6 +144,32 @@ def lift(start,code):
             while dest in code and dest not in targets and dest!=start and code[dest].mnemonic in FLAG_TRANSPARENT:
                 dest+=code[dest].size
             j=code.get(dest)
+            if pc in joined_inputs:
+                left,right=map(read,args)
+                if m=='test':
+                    left,right=op('and',left,right),0
+                bits=args[0].size*8
+                if bits<32:
+                    left,right=[val(f'trunc i32 {operand} to i{bits}') for operand in (left,right)]
+                for branch in sorted(joined_inputs[pc]):
+                    pred=CC[branch]
+                    bit=val(f'icmp {pred} i{bits} {left}, {right}')
+                    put(f'store i1 {bit}, ptr {flag_slots[pred]}, align 1')
+                if not j or j.mnemonic not in ('sete','setne','sbb'):
+                    put('br label '+label(nxt))
+                    continue
+            if j and j.mnemonic=='sbb' and dest not in targets and dest!=start and (
+                j.operands[0].type==REG and j.operands[1].type==REG
+                and j.operands[0].reg==j.operands[1].reg
+            ):
+                left,right=map(read,args)
+                bits=args[0].size*8
+                if bits<32:
+                    left,right=[val(f'trunc i32 {operand} to i{bits}') for operand in (left,right)]
+                carry=val(f'icmp ult i{bits} {left}, {right}') if m=='cmp' else 'false'
+                handled[dest]=val(f'sext i1 {carry} to i32')
+                put('br label '+label(nxt))
+                continue
             if j and j.mnemonic in ('sete','setne') and dest not in targets and dest!=start and j.operands[0].type==REG:
                 x=op('and' if m=='test' else 'xor',*map(read,args))
                 x=op('and',x,(1<<(args[0].size*8))-1)
@@ -161,7 +196,8 @@ def lift(start,code):
                 dest+=code[dest].size
             branch=code[dest].mnemonic if dest in code and dest not in targets else ''
             signed_branch=branch in ('jl','jle','jg','jge') and m in ('sub','dec','inc','neg','and','or','xor')
-            if branch in ('je','jne') or signed_branch:
+            unsigned_branch=branch in ('jb','jbe','ja','jae') and m in ('sub','and','or','xor')
+            if branch in ('je','jne') or signed_branch or unsigned_branch:
                 left=read(args[0])
                 right=read(args[1]) if len(args)>1 else 1
                 if m=='neg':
@@ -169,7 +205,7 @@ def lift(start,code):
                 x=op({'dec':'sub','inc':'add','neg':'sub'}.get(m,m),left,right)
                 write(args[0],x)
                 bits=args[0].size*8
-                if signed_branch and m in ('sub','dec','inc','neg'):
+                if (signed_branch and m in ('sub','dec','inc','neg')) or (unsigned_branch and m=='sub'):
                     first,second=left,(-1 if m=='inc' else right)
                 else:
                     first,second=x,0
@@ -178,12 +214,58 @@ def lift(start,code):
                 pending[dest]=val(f'icmp {CC[branch]} i{bits} {first}, {second}')
                 put('br label '+label(nxt))
                 continue
-        if m in ('mov','movzx','movsx'):write(args[0],read(args[1],m=='movsx'))
+        if m in ('mov','movzx','movsx'):
+            write(args[0],read(args[1],m=='movsx'))
+        elif m=='xchg' and len(args)==2 and all(o.type==REG for o in args):
+            left,right=map(read,args)
+            write(args[0],right)
+            write(args[1],left)
+        elif m in ('movsb','movsw','movsd') and len(args)==2 and all(o.type==MEM for o in args):
+            if any(prefix in i.prefix for prefix in (0x26,0x2e,0x36,0x3e,0x64,0x65)):
+                raise Skip('string-segment')
+            source,destination=(load(regs[reg]) for reg in ('esi','edi'))
+            width=args[0].size
+            value=val(f'load i{8*width}, ptr {ptr(source)}, align 1')
+            put(f'store i{8*width} {value}, ptr {ptr(destination)}, align 1')
+            store(regs['esi'],op('add',source,width))
+            store(regs['edi'],op('add',destination,width))
         elif m in ('shr','shl','sar'):
             a=read(args[0],m=='sar')
             count=op('and',read(args[1]),31)
             write(args[0],op(dict(shr='lshr',shl='shl',sar='ashr')[m],a,count))
         elif m=='lea':write(args[0],address(args[1].mem))
+        elif m in ('div','idiv') and len(args)==1 and args[0].size==4:
+            signed=m=='idiv'
+            low=val(f'zext i32 {load(regs["eax"])} to i64')
+            high=val(f'zext i32 {load(regs["edx"])} to i64')
+            high=val(f'shl i64 {high}, 32')
+            dividend=val(f'or i64 {high}, {low}')
+            extend='sext' if signed else 'zext'
+            divisor=val(f'{extend} i32 {read(args[0])} to i64')
+            nonzero=val(f'icmp ne i64 {divisor}, 0')
+            if signed:
+                min_value=val(f'icmp eq i64 {dividend}, -9223372036854775808')
+                minus_one=val(f'icmp eq i64 {divisor}, -1')
+                overflow=val(f'and i1 {min_value}, {minus_one}')
+                no_overflow=val(f'xor i1 {overflow}, true')
+                nonzero=val(f'and i1 {nonzero}, {no_overflow}')
+            put(f'br i1 {nonzero}, label %div_ok_{pc:x}, label %div_bad_{pc:x}')
+            lines.append(f'div_bad_{pc:x}:')
+            store(val('getelementptr i32, ptr %r, i32 9'),pc)
+            put('ret i32 0')
+            lines.append(f'div_ok_{pc:x}:')
+            quotient=val(f'{"sdiv" if signed else "udiv"} i64 {dividend}, {divisor}')
+            if signed:
+                lower=val(f'icmp sge i64 {quotient}, -2147483648')
+                upper=val(f'icmp sle i64 {quotient}, 2147483647')
+                fits=val(f'and i1 {lower}, {upper}')
+            else:
+                fits=val(f'icmp ule i64 {quotient}, 4294967295')
+            put(f'br i1 {fits}, label %div_store_{pc:x}, label %div_bad_{pc:x}')
+            lines.append(f'div_store_{pc:x}:')
+            remaining=val(f'{"srem" if signed else "urem"} i64 {dividend}, {divisor}')
+            store(regs['eax'],val(f'trunc i64 {quotient} to i32'))
+            store(regs['edx'],val(f'trunc i64 {remaining} to i32'))
         elif m=='mul' and len(args)==1 and args[0].size==4:
             left=val(f'zext i32 {load(regs["eax"])} to i64')
             right=val(f'zext i32 {read(args[0])} to i64')

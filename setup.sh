@@ -3,33 +3,55 @@ set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$here"
-
-python_bin="${PYTHON_BIN:-python3}"
-if ! command -v "$python_bin" >/dev/null 2>&1; then
-    echo "Nie znaleziono $python_bin. Zainstaluj Python 3.12+." >&2
-    exit 1
-fi
-if ! command -v clang >/dev/null 2>&1; then
-    echo "Nie znaleziono clang. Zainstaluj Xcode Command Line Tools: xcode-select --install" >&2
+game=$(CDPATH= cd -- "${1:-${SWAT3_GAME_DIR:-$here/../SWAT3}}" && pwd)
+exe=$(find "$game" -maxdepth 1 -type f -iname swat.exe -print -quit)
+if [ -z "$exe" ]; then
+    echo "Missing swat.exe in $game" >&2
     exit 1
 fi
 
-if [ ! -d ".venv" ]; then
-    echo "Tworzenie środowiska .venv..."
-    "$python_bin" -m venv .venv
+if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+    echo "This release requires Apple Silicon macOS." >&2
+    exit 1
+fi
+if ! xcode-select -p >/dev/null 2>&1; then
+    echo "Install Xcode Command Line Tools with: xcode-select --install" >&2
+    exit 1
 fi
 
-echo "Instalacja zależności Pythona (requirements.txt)..."
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
+check_python() {
+    "$1" -c 'import sys; sys.exit("Python 3.12 or newer is required") if sys.version_info < (3, 12) else None'
+}
 
-echo "Kompilacja natywnych bibliotek macOS / Metal..."
+if [ -z "${SWAT3_PYTHON:-}" ]; then
+    SWAT3_PYTHON="$here/.venv/bin/python"
+    if [ ! -x "$SWAT3_PYTHON" ]; then
+        python_bin=${PYTHON_BIN:-}
+        if [ -z "$python_bin" ]; then
+            python_bin=$(command -v python3.12 || command -v python3)
+        fi
+        check_python "$python_bin"
+        "$python_bin" -m venv "$here/.venv"
+    fi
+    check_python "$SWAT3_PYTHON"
+    "$SWAT3_PYTHON" -m pip install -r requirements.txt
+else
+    check_python "$SWAT3_PYTHON"
+fi
+export SWAT3_PYTHON
+rm -f .release-build
+echo "Building the port from your local GOG executable..."
+(cd recompiler && "$SWAT3_PYTHON" batch.py "$exe")
+(cd menu && "$SWAT3_PYTHON" build.py && "$SWAT3_PYTHON" extra.py "$exe")
 sh menu/build-display.sh
 sh metal-raster/build-metal.sh
+sh metal-textures/build-metal.sh
+sh metal-raster/build-native-runtime.sh
 sh perf-register-batch/build-perf-tools.sh
-
-echo ""
-echo "Gotowe! Aby uruchomić grę:"
-echo "  1) Wygeneruj start.dylib i extra.dylib w katalogu menu/ ze swojego legalnego SWAT3.exe"
-echo "     (zobacz sekcję 'Recompilation' w README.md)."
-echo "  2) Uruchom: sh play.sh /sciezka/do/SWAT3"
+compiler=perf-register-batch/llvm-fp
+set --
+while IFS= read -r option; do
+    set -- "$@" "$option"
+done < "$compiler/release-targets.txt"
+"$SWAT3_PYTHON" "$compiler/build_candidates.py" "$exe" menu "$compiler/target-x87-mapped-host.dylib" "$@"
+shasum -a 256 < "$exe" > .release-build
