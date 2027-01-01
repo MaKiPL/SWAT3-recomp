@@ -6,8 +6,9 @@ lib=C.CDLL(str(Path('display.dylib').resolve()))
 lib.frame.argtypes=[C.c_void_p,C.c_int,C.c_int]
 lib.set_relative_mouse.argtypes=[C.c_int,C.c_int,C.c_int]
 lib.set_relative_mouse.restype=C.c_int
-lib.set_mouse_position.argtypes=[C.c_int,C.c_int]
-lib.set_mouse_position.restype=None
+lib.read_relative_mouse.argtypes=[C.POINTER(C.c_int)]
+lib.read_relative_mouse.restype=None
+camera_position=(C.c_int*2)()
 atexit.register(lib.set_relative_mouse,0,0,0)
 
 # Return addresses of GetCursorPos in the three gameplay camera controllers.
@@ -20,14 +21,17 @@ def cursor_position(caller,width,height):
         if caller == MENU_CURSOR_READ:
             lib.set_relative_mouse(0,0,0)
         elif caller in CAMERA_CURSOR_READS:
-            if lib.set_relative_mouse(1,width//2,height//2)==2:
-                x,y=width//2,height//2
+            center_x,center_y=width//2,height//2
+            if lib.set_relative_mouse(1,center_x,center_y):
+                lib.read_relative_mouse(camera_position)
+                x,y=camera_position
+            else:
+                x,y=center_x,center_y
     return x,y
 
 def set_cursor_position(px,py):
     global x,y
     x,y=px,py
-    lib.set_mouse_position(px,py)
 
 events=deque([(28,1,0),(6,1,0),(7,0,0)])
 x,y,buttons=320,240,0

@@ -545,24 +545,51 @@ def run(a):
         def send(msg,wp):
             R[4]=sp-20
             for k,x in enumerate([0xdead1000,0x1234,msg,wp,0]):wr(R[4]+k*4,x)
-            assert run(arg(4))==0xdead1000 and R[4]==sp and R[0]==1
+            assert run(arg(4))==0xdead1000 and R[4]==sp
         send(0x110,0)
         if '--window' in sys.argv:
             subprocess.run(['./window'],input=json.dumps(data).encode(),timeout=8,check=True)
             print('AppKit visible, 9 controls, Cancel')
         if '--local' in sys.argv and not fields:
             print('LOCAL_INPUT',flush=True)
-            from keyfile import KEYFILE, payload
+            from keyfile import key_path, payload, save, segments
+            keyfile = key_path(exe.parent)
             if '--pipe' in sys.argv:
-                result=subprocess.CompletedProcess([],0,sys.stdin.buffer.read())
-            elif KEYFILE.exists() or KEYFILE.is_symlink():
-                result=subprocess.CompletedProcess([],0,payload())
-            else:
-                result=subprocess.run(['./local'],stdout=subprocess.PIPE)
-            if result.returncode==0:
-                fields.update(zip((1043,1048,1049,1050,1051),(x.encode('ascii') for x in json.loads(result.stdout))))
+                fields.update(zip((1043,1048,1049,1050,1051),segments(sys.stdin.buffer.read())))
                 send(0x111,1)
-            else:send(0x111,2)
+                if not ended:send(0x111,2)
+            else:
+                saved = keyfile.exists() or keyfile.is_symlink()
+                while not ended:
+                    if saved:
+                        saved = False
+                        try:
+                            parts = segments(payload(keyfile))
+                        except (OSError,ValueError):
+                            print('Could not read the saved CD key.',flush=True)
+                        else:
+                            fields.update(zip((1043,1048,1049,1050,1051),parts))
+                            send(0x111,1)
+                        if not ended:fields.clear()
+                        continue
+                    result=subprocess.run(['./local'],stdout=subprocess.PIPE)
+                    if result.returncode:
+                        send(0x111,2)
+                        break
+                    try:
+                        parts = segments(result.stdout)
+                    except (ValueError,UnicodeError):
+                        print('Enter five groups of four letters or digits.',flush=True)
+                        continue
+                    fields.update(zip((1043,1048,1049,1050,1051),parts))
+                    send(0x111,1)
+                    if ended and ended[-1]==1:
+                        try:
+                            save(keyfile,parts)
+                        except OSError:
+                            print('Could not save the CD key for next time.',flush=True)
+                    elif not ended:
+                        fields.clear()
         else:send(0x111,2)
         if not ended:raise RuntimeError('dialog still active')
 

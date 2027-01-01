@@ -7,7 +7,8 @@ static CAMetalLayer *layer;
 static id<MTLCommandQueue> queue;
 static int W,H;
 static BOOL mouseCaptured;
-static double mouseX, mouseY;
+static double mouseDX, mouseDY;
+static int mouseCenterX, mouseCenterY;
 static CFTimeInterval captureUntil;
 
 static void release_mouse(void) {
@@ -15,6 +16,7 @@ static void release_mouse(void) {
     CGAssociateMouseAndMouseCursorPosition(true);
     [NSCursor unhide];
     mouseCaptured = NO;
+    mouseDX = mouseDY = 0;
 }
 
 // Gameplay renews capture while it reads the camera position. Release if the
@@ -30,19 +32,27 @@ int set_relative_mouse(int enabled, int x, int y) {
         if (CGAssociateMouseAndMouseCursorPosition(false) != kCGErrorSuccess) return 0;
         [NSCursor hide];
         mouseCaptured = YES;
-        mouseX = x;
-        mouseY = y;
+        mouseDX = mouseDY = 0;
+        NSRect bounds = win.contentView.bounds;
+        NSPoint center = [win.contentView convertPoint:NSMakePoint(NSMidX(bounds),NSMidY(bounds))
+                                                 toView:nil];
+        center = [win convertPointToScreen:center];
+        CGWarpMouseCursorPosition(CGPointMake(center.x,CGDisplayBounds(CGMainDisplayID()).size.height-center.y));
     }
+    mouseCenterX = x;
+    mouseCenterY = y;
     captureUntil = CACurrentMediaTime() + 0.35;
     return wasCaptured ? 1 : 2;
 }
 
-void set_mouse_position(int x, int y) {
-    if (mouseCaptured) {
-        // Preserve subpixel motion across the guest's recentering.
-        mouseX += x - (int)mouseX;
-        mouseY += y - (int)mouseY;
-    }
+// A camera read consumes movement. An idle mouse reports the center again.
+void read_relative_mouse(int *position) {
+    int dx = (int)mouseDX;
+    int dy = (int)mouseDY;
+    position[0] = mouseCenterX + dx;
+    position[1] = mouseCenterY + dy;
+    mouseDX -= dx;
+    mouseDY -= dy;
 }
 
 static void update_capture(void) {
@@ -147,11 +157,11 @@ int poll_event(int *out){
     }
     if (m && mouseCaptured) {
        if (m==512) {
-          mouseX=fmax(-32768,fmin(32767,mouseX+e.deltaX));
-          mouseY=fmax(-32768,fmin(32767,mouseY+e.deltaY));
+          mouseDX=fmax(-32768-mouseCenterX,fmin(32767-mouseCenterX,mouseDX+e.deltaX));
+          mouseDY=fmax(-32768-mouseCenterY,fmin(32767-mouseCenterY,mouseDY+e.deltaY));
        }
        out[0]=m;out[1]=NSEvent.pressedMouseButtons&3;
-       out[2]=(int)((uint16_t)(int)mouseX | ((uint32_t)(uint16_t)(int)mouseY<<16));
+       out[2]=(int)((uint16_t)(mouseCenterX+(int)mouseDX) | ((uint32_t)(uint16_t)(mouseCenterY+(int)mouseDY)<<16));
        return 1;
     }
     NSPoint p=e.locationInWindow;
