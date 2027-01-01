@@ -13,7 +13,7 @@ if [ -z "$unicorn" ]; then
 fi
 
 clang -dynamiclib -O3 raster.c -I"$unicorn/include" -L"$unicorn/lib" -Wl,-rpath,"$unicorn/lib" -lunicorn.2 -o raster-next.dylib
-clang -dynamiclib -fobjc-arc -O2 display.m -framework AppKit -framework Metal -framework QuartzCore -o display-next.dylib
+clang -dynamiclib -fobjc-arc -O2 display.m -framework AppKit -framework CoreGraphics -framework Metal -framework QuartzCore -o display-next.dylib
 clang -fobjc-arc -O2 local.m -framework AppKit -o local-next
 mv raster-next.dylib raster.dylib
 mv display-next.dylib display.dylib

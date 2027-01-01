@@ -27,7 +27,8 @@ python_bin=${SWAT3_PYTHON:-$here/.venv/bin/python}
 if [ ! -x "$python_bin" ] || [ ! -s "$here/.release-build" ] ||
    [ "$(shasum -a 256 < "$exe")" != "$(cat "$here/.release-build")" ] ||
    [ ! -f "$here/menu/start.dylib" ] || [ ! -f "$here/menu/extra.dylib" ] ||
-   [ ! -f "$here/menu/display.dylib" ] || [ ! -f "$here/menu/raster.dylib" ] ||
+   [ ! -f "$here/menu/display.dylib" ] ||
+   [ "$here/menu/display.m" -nt "$here/menu/display.dylib" ] || [ ! -f "$here/menu/raster.dylib" ] ||
    [ ! -f "$here/metal-textures/raster-metal-exact.dylib" ] ||
    [ ! -f "$here/metal-raster/native_crt_format.dylib" ] ||
    [ ! -f "$here/metal-raster/fast_win32.dylib" ] ||

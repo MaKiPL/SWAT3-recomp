@@ -17,8 +17,8 @@ See [`POMIARY.md`](POMIARY.md) for current performance measurements, including f
 
 - Replace some polish text in scripts... xD just go along with this README
 - Improving frame times for a more consistent 30+ FPS on M1/M2 Macs
-- Adding sound support
-- Adding video support
+- Extending sound support and compatibility
+- Integrating movie playback into the game window
 - Adding remaining platforms (First Linux x86-64/ARM64, then Window x86-64, then maybe WebAssembly or Android/iOS, but I have no idea how to support controls on mobile platforms)
 
 ## AI slop warning
@@ -50,6 +50,10 @@ sh play.sh "/path/to/SWAT3"
 ```
 
 If the game is in a sibling folder named `SWAT3`, running `sh play.sh` is enough. On first launch the script installs dependencies and compiles the port locally from your GOG executable. Later launches reuse that build. Enter your own CD key in the macOS prompt when asked.
+
+For game audio, install SDL2 (for example, `brew install sdl2`). For movies, install FFmpeg with `ffplay` available on your PATH (for example, `brew install ffmpeg`). Press any key in the movie window to skip it.
+
+The mouse is captured for relative camera movement in 3D gameplay. Menus use the regular cursor, and switching away from the game releases it.
 
 ## Benchmarks
 

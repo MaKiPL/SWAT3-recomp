@@ -27,7 +27,10 @@ wr(R[8],-1)
 imports={}
 for t in p.DIRECTORY_ENTRY_IMPORT:
     for s in t.imports:
-        imports[s.address]=s.name.decode() if s.name else str(s.ordinal)
+        if t.dll.lower()==b'dsound.dll' and s.ordinal==1:
+            imports[s.address]='DirectSoundCreate'
+        else:
+            imports[s.address]=s.name.decode() if s.name else str(s.ordinal)
         wr(s.address,s.address)
 import d3d;d3d.setup(wr,imports)
 import movie;movie.setup(wr,imports)
@@ -35,6 +38,10 @@ import screen,dd;dd.setup(wr,imports)
 tls={}; files={}; finders={}; maps={}; views=set(); err=0; map_next=0x10000000
 from arena import Arena
 arena=Arena(R[30],R[29],rd,wr)
+import sound
+sound.setup(wr,imports)
+sound_device=sound.Sound(B,rd,wr,put,arena)
+screen.pump_audio=sound_device.pump
 exits=[]
 ended=[]
 from collections import deque
@@ -134,7 +141,10 @@ def run(a):
     if name=='CoInitialize':return back(0,1)
     if name=='CoUninitialize':return back(0)
     if name=='GetKeyboardLayout':return back(0x04090409,1)
-    if name=='GetCursorPos':wr(arg(1),screen.x);wr(arg(1)+4,screen.y);return back(1,1)
+    if name=='GetCursorPos':
+        x,y=screen.cursor_position(ret,*dd.mode)
+        wr(arg(1),x);wr(arg(1)+4,y)
+        return back(1,1)
     if name in ('GetClientRect','GetWindowRect'):put(arg(2),struct.pack('<4I',0,0,*dd.mode));return back(1,2)
     if name in ('GetKeyState','GetAsyncKeyState'):return back(0x8000 if arg(1) in screen.held or (arg(1) in (1,2) and screen.buttons&arg(1)) else 0,1)
     if name=='gethostname':
@@ -180,8 +190,11 @@ def run(a):
     if name=='CloseHandle':
         maps.pop(arg(1),None)
         return back(1,1)
-    if name in ('CloseHandle','SetEvent','ReleaseMutex'):return back(1,1)
-    if name in ('WaitForSingleObject','WaitForSingleObjectEx'):return back(258,2 if name=='WaitForSingleObject' else 3)
+    if name=='SetEvent':
+        sound_device.signal(arg(1))
+        return back(1,1)
+    if name in ('CloseHandle','ReleaseMutex'):return back(1,1)
+    if name in ('WaitForSingleObject','WaitForSingleObjectEx'):return back(sound_device.wait(ret,arg(1)),2 if name=='WaitForSingleObject' else 3)
     if name in ('GetCurrentThread','GetCurrentProcess','GetCurrentThreadId'):return back(1)
     if name in ('SetPriorityClass','SetThreadPriority'):return back(1,2)
     if name in ('Sleep','OutputDebugStringA'):return back(0,1)
@@ -190,9 +203,10 @@ def run(a):
     if name=='GetSystemTimeAsFileTime':
         import time
         put(arg(1),struct.pack('<Q',time.time_ns()//100+116444736000000000));return back(0,1)
-    if name=='1':return back(0x88780078,3)
+    if name=='DirectSoundCreate' or name.startswith(('SoundDevice_','SoundBuffer_')):
+        return sound_device.call(name,arg,back)
     if name=='CoCreateInstance' or name.startswith('Movie'):
-        return movie.call(name,ret,arg,back,wr,rd,put)
+        return movie.call(name,ret,arg,back,wr,rd,put,B,game)
     if name=='MultiByteToWideChar':
         src=string(arg(3))+bytes(1) if arg(4)==0xffffffff else bytes(B[arg(3):arg(3)+arg(4)])
         data=src.decode('cp1252','replace').encode('utf-16le')
@@ -218,7 +232,10 @@ def run(a):
             mask=(1 if 65<=x<=90 else 2 if 97<=x<=122 else 4 if 48<=x<=57 else 0)
             put(arg(4+ofs)+2*i,struct.pack('<H',mask))
         return back(1,4+ofs)
+    if name=='ResumeThread':return back(sound_device.resume_thread(arg(1)),1)
     if name=='CreateThread':
+        handle=sound_device.start_thread(arg(3),arg(4),arg(6))
+        if handle:return back(handle,6)
         print('thread request',hex(arg(3)))
         return back(0,6)
     if name=='GetFullPathNameA':
@@ -228,12 +245,13 @@ def run(a):
         put(arg(3),path+bytes(1))
         if arg(4):wr(arg(4),arg(3)+path.rfind(bytes([92]))+1)
         return back(len(path),4)
-    def callback(fn,*args):
+    def callback(fn,*args,callee_cleans=True):
         save=list(R)
         R[4]=sp-4*(len(args)+1)
         for k,x in enumerate((0xdead2000,)+args):wr(R[4]+k*4,x)
         pc=run(fn)
-        if pc!=0xdead2000 or R[4]!=sp:raise RuntimeError('callback failure')
+        expected_sp=sp if callee_cleans else sp-4*len(args)
+        if pc!=0xdead2000 or R[4]!=expected_sp:raise RuntimeError('callback failure')
         x=R[0];R[:]=save
         return x
     if name=='DirectDrawEnumerateA':
@@ -294,11 +312,16 @@ def run(a):
         for k,x in enumerate(v):wr(q+k*4,x)
         return back(res,n)
     if name=='SetCursorPos':
-        screen.x,screen.y=arg(1),arg(2)
+        screen.set_cursor_position(C.c_int32(arg(1)).value,C.c_int32(arg(2)).value)
         return back(1,2)
     if name in ('ScreenToClient','ClientToScreen','ValidateRect'):return back(1,2)
-    if name=='WaitMessage':screen.pump();return back(1)
-    if name=='PeekMessageA':return back(screen.peek(arg,wr),5)
+    if name=='WaitMessage':
+        sound_device.run_workers(callback)
+        screen.pump()
+        return back(1)
+    if name=='PeekMessageA':
+        sound_device.run_workers(callback)
+        return back(screen.peek(arg,wr),5)
     if name=='TranslateMessage':return back(0,1)
     if name=='TranslateAcceleratorA':return back(0,3)
     if name=='DispatchMessageA':

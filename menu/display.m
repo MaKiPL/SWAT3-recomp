@@ -1,10 +1,55 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/CAMetalLayer.h>
 static NSWindow *win;
 static CAMetalLayer *layer;
 static id<MTLCommandQueue> queue;
 static int W,H;
+static BOOL mouseCaptured;
+static double mouseX, mouseY;
+static CFTimeInterval captureUntil;
+
+static void release_mouse(void) {
+    if (!mouseCaptured) return;
+    CGAssociateMouseAndMouseCursorPosition(true);
+    [NSCursor unhide];
+    mouseCaptured = NO;
+}
+
+// Gameplay renews capture while it reads the camera position. Release if the
+// camera stops polling or the game window loses focus.
+int set_relative_mouse(int enabled, int x, int y) {
+    if (!enabled) {
+        release_mouse();
+        return 0;
+    }
+    if (!win.isKeyWindow || !NSApp.isActive) return 0;
+    const BOOL wasCaptured = mouseCaptured;
+    if (!mouseCaptured) {
+        if (CGAssociateMouseAndMouseCursorPosition(false) != kCGErrorSuccess) return 0;
+        [NSCursor hide];
+        mouseCaptured = YES;
+        mouseX = x;
+        mouseY = y;
+    }
+    captureUntil = CACurrentMediaTime() + 0.35;
+    return wasCaptured ? 1 : 2;
+}
+
+void set_mouse_position(int x, int y) {
+    if (mouseCaptured) {
+        // Preserve subpixel motion across the guest's recentering.
+        mouseX += x - (int)mouseX;
+        mouseY += y - (int)mouseY;
+    }
+}
+
+static void update_capture(void) {
+    if (mouseCaptured && (!win.isKeyWindow || !NSApp.isActive ||
+                          CACurrentMediaTime() >= captureUntil)) release_mouse();
+}
+
 int frame(const uint16_t *src,int w,int h) {
  @autoreleasepool {
  if(!win){
@@ -22,6 +67,11 @@ int frame(const uint16_t *src,int w,int h) {
     layer.framebufferOnly=NO;
     win.contentView.wantsLayer=YES;
     win.contentView.layer=layer;
+    NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
+    [notifications addObserverForName:NSWindowDidResignKeyNotification object:win queue:nil
+                           usingBlock:^(NSNotification *note) { release_mouse(); }];
+    [notifications addObserverForName:NSWindowWillCloseNotification object:win queue:nil
+                           usingBlock:^(NSNotification *note) { release_mouse(); }];
     [win center]; [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
  }
  if(w!=W||h!=H){
@@ -57,12 +107,17 @@ int frame(const uint16_t *src,int w,int h) {
 int poll_event(int *out){
  @autoreleasepool {
  if(!win)return 0;
+ update_capture();
  if(!win.visible)return -1;
  NSEvent *e;
  while((e=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES])){
     int m=0;
-    if(e.window==win)switch(e.type){
-      case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:m=512;break;
+    BOOL capturedMotion=mouseCaptured && !e.window &&
+       (e.type==NSEventTypeMouseMoved || e.type==NSEventTypeLeftMouseDragged ||
+        e.type==NSEventTypeRightMouseDragged);
+    if(e.window==win || capturedMotion)switch(e.type){
+      case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:
+      case NSEventTypeRightMouseDragged:m=512;break;
       case NSEventTypeLeftMouseDown:m=513;break;
       case NSEventTypeLeftMouseUp:m=514;break;
       case NSEventTypeRightMouseDown:m=516;break;
@@ -89,6 +144,15 @@ int poll_event(int *out){
         return 1;
       }
       default:break;
+    }
+    if (m && mouseCaptured) {
+       if (m==512) {
+          mouseX=fmax(-32768,fmin(32767,mouseX+e.deltaX));
+          mouseY=fmax(-32768,fmin(32767,mouseY+e.deltaY));
+       }
+       out[0]=m;out[1]=NSEvent.pressedMouseButtons&3;
+       out[2]=(int)((uint16_t)(int)mouseX | ((uint32_t)(uint16_t)(int)mouseY<<16));
+       return 1;
     }
     NSPoint p=e.locationInWindow;
     if(m&&p.y>=0&&p.y<H&&p.x>=0&&p.x<W){

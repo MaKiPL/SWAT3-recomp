@@ -1,8 +1,34 @@
+import atexit
 import ctypes as C,time
 from pathlib import Path
 from collections import deque
 lib=C.CDLL(str(Path('display.dylib').resolve()))
 lib.frame.argtypes=[C.c_void_p,C.c_int,C.c_int]
+lib.set_relative_mouse.argtypes=[C.c_int,C.c_int,C.c_int]
+lib.set_relative_mouse.restype=C.c_int
+lib.set_mouse_position.argtypes=[C.c_int,C.c_int]
+lib.set_mouse_position.restype=None
+atexit.register(lib.set_relative_mouse,0,0,0)
+
+# Return addresses of GetCursorPos in the three gameplay camera controllers.
+CAMERA_CURSOR_READS = {0x4958cc, 0x49701a, 0x49bc77}
+MENU_CURSOR_READ = 0x54c16e
+
+def cursor_position(caller,width,height):
+    global x,y
+    if not os.getenv('SWAT_ISOLATE'):
+        if caller == MENU_CURSOR_READ:
+            lib.set_relative_mouse(0,0,0)
+        elif caller in CAMERA_CURSOR_READS:
+            if lib.set_relative_mouse(1,width//2,height//2)==2:
+                x,y=width//2,height//2
+    return x,y
+
+def set_cursor_position(px,py):
+    global x,y
+    x,y=px,py
+    lib.set_mouse_position(px,py)
+
 events=deque([(28,1,0),(6,1,0),(7,0,0)])
 x,y,buttons=320,240,0
 frames=0
@@ -49,8 +75,12 @@ def present(memory,surface):
     if __import__("os").getenv("SWAT_CAPTURE") and (frames in (1,5,10,20,40,60,90,120,180,240,360) or frames%300==0 and frames<=3000):capture(memory,w,h,p,frames)
     if frames in (1,10,100) or frames%500==0:print('frame',frames,w,h)
     pump()
+def pump_audio():
+    pass
+
 def pump():
     global x,y,buttons
+    pump_audio()
     out=(C.c_int*3)()
     for _ in range(64):
         result=lib.poll_event(out)
@@ -62,7 +92,7 @@ def pump():
         if msg==256:held.add(w)
         if msg==257:held.discard(w)
         if msg>=512:
-            x,y,buttons=l&65535,l>>16,w
+            x,y,buttons=C.c_int16(l&65535).value,C.c_int16(l>>16).value,w
             if msg==512 and events and events[-1][0]==512:events.pop()
         events.append(tuple(out))
 def peek(arg,wr):
