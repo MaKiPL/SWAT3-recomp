@@ -8,7 +8,7 @@ python_bin="${SWAT3_PYTHON:-../.venv/bin/python}"
 unicorn="${UNICORN_DIR:-}"
 if [ -z "$unicorn" ]; then
     if [ ! -x "$python_bin" ]; then
-        echo "Brak środowiska Python: $python_bin. Uruchom najpierw 'sh setup.sh' w katalogu głównym." >&2
+        echo "Python environment missing at $python_bin. Run 'sh play.sh' from the repository root first." >&2
         exit 1
     fi
     unicorn=$("$python_bin" -c 'import unicorn; print(unicorn.__path__[0])')

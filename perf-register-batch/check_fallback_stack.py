@@ -44,4 +44,4 @@ assert invoke(fallback_stack.emulate, probe, return_pc, 0x80) == (0x80, initial_
 
 put(entry, b"\xc3")
 assert invoke(fallback_stack.emulate, entry, 0xDEAD0000) == (0, initial_sp + 4)
-print("Głębokość stosu, procedura alokacji i niemapowany wartownik: zgodne")
+print("Stack depth, allocation, and the unmapped guard match")

@@ -47,4 +47,4 @@ with TemporaryDirectory() as directory:
                 product=bits*0xfedcba98
                 assert registers[0]==product&0xffffffff and registers[2]==product>>32
 
-print("32 zgodne próby szerokiego mnożenia i flag warunkowych")
+print("32 matching wide multiplication and condition flag checks")

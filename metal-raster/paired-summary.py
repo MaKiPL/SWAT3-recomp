@@ -27,5 +27,5 @@ for first, last in zip(sorted(switches), sorted(switches)[1:]):
     b, end = samples[last]
     frames = last-first
     print(f"{switches[first]} {first}–{last}  {frames/(end-begin):.2f} FPS  "
-          f"{(raster[last]-raster[first])*1000/frames:.2f} ms raster/klatkę  "
-          f"{(b-a)/frames:.0f} rysowań/klatkę")
+          f"{(raster[last]-raster[first])*1000/frames:.2f} ms raster/frame  "
+          f"{(b-a)/frames:.0f} draws/frame")

@@ -62,4 +62,4 @@ with TemporaryDirectory() as directory:
     assert invoke(*operands[0])==expected[0]
     assert binding.skipped==1 and not binding.failed
 
-print("4 zgodne powroty ARM64, zachowany stan x87 i odrzucenie zajętego stosu")
+print("Four matching ARM64 returns, preserved x87 state, and verified rejection of a busy stack")

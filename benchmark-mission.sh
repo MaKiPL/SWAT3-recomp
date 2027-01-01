@@ -29,11 +29,11 @@ case "${1:-}" in
     llvm-stack) profile="$here/perf-register-batch/profile_llvm_stack.py" ;;
     llvm-stack-o2) profile="$here/perf-register-batch/profile_llvm_stack_o2.py" ;;
     llvm-o2) profile="$here/perf-register-batch/profile_llvm_o2.py" ;;
-    *) echo "Użycie: benchmark-mission.sh baseline|registers|d3d|tlb|blocks|block-time|crt|leaf|inline|neon|function-time|api-time|metal|metal-x87|metal-x87-wide|metal-pooled|metal-native-leaves|llvm-trace|llvm-stack|llvm-stack-o2|llvm-o2" >&2; exit 64 ;;
+    *) echo "Usage: benchmark-mission.sh baseline|registers|d3d|tlb|blocks|block-time|crt|leaf|inline|neon|function-time|api-time|metal|metal-x87|metal-x87-wide|metal-pooled|metal-native-leaves|llvm-trace|llvm-stack|llvm-stack-o2|llvm-o2" >&2; exit 64 ;;
 esac
 
 if pgrep -f '[r]un\.py|[p]rofile_(runtime|batch|fast_d3d|tlb|blocks|block_time|crt|leaf|inline|neon|function_time|api_time|metal|x87|x87_wide|pooled|native_leaves|llvm_loop|llvm_trace|llvm_stack|llvm_stack_o2|llvm_o2)\.py' >/dev/null; then
-    echo "Wykryto uruchomioną sesję. Benchmark nie został rozpoczęty." >&2
+    echo "Close the active SWAT 3 session before running the benchmark." >&2
     exit 1
 fi
 

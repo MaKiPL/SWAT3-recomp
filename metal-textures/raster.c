@@ -101,7 +101,7 @@ unsigned render_state_uses(unsigned state,unsigned value) {
 }
 unsigned texture_size_uses(unsigned bucket) { return bucket<4 ? texture_sizes[bucket] : 0; }
 
-#include "metal_queue.h"
+#include "../metal-raster/metal_queue.h"
 void raster_target(unsigned addr,unsigned w,unsigned h){
     flush_metal();
     output=addr;width=w;height=h;

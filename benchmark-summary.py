@@ -30,7 +30,7 @@ def summarize(path):
                 clean_exit = True
     expected = range(5, 151, 5)
     if not clean_exit or (totals is None and inline_metal_ns is None) or any(i not in samples or i not in raster for i in expected):
-        raise ValueError(f"{path.name}: brak kompletnego przebiegu misji")
+        raise ValueError(f"{path.name}: incomplete mission benchmark")
 
     first, last = 5, 150
     frames = last - first
@@ -40,26 +40,26 @@ def summarize(path):
     rates = [5 / (samples[i + 5][1] - samples[i][1]) for i in range(first, last, 5)]
     raster_ms = (raster[last] - raster[first]) * 1000 / frames
     print(
-        f"{path.name}: {frames / wall:.2f} FPS, minimum {min(rates):.2f} FPS / 5 klatek, "
-        f"{(final_draws - initial_draws) / frames:.0f} rysowań/klatkę"
+        f"{path.name}: {frames / wall:.2f} FPS, minimum {min(rates):.2f} FPS / 5 frames, "
+        f"{(final_draws - initial_draws) / frames:.0f} draws/frame"
     )
     if rolling_five:
         end_frame, duration_ns = rolling_five
-        print(f"  minimum w ruchomym oknie: {5e9 / duration_ns:.2f} FPS, klatki {end_frame-4}–{end_frame}")
+        print(f"  minimum rolling average: {5e9 / duration_ns:.2f} FPS, frames {end_frame-4}-{end_frame}")
     if totals is None:
         print(
-            f"  ms/klatkę: razem {wall * 1000 / frames:.2f}, rasteryzacja {raster_ms:.2f}, "
-            f"prezentacja {inline_metal_ns / 1e6 / frames:.2f}"
+            f"  ms/frame: total {wall * 1000 / frames:.2f}, rasterization {raster_ms:.2f}, "
+            f"presentation {inline_metal_ns / 1e6 / frames:.2f}"
         )
         return
     calls, emu_ns, metal_ns = totals
     emu_ms = emu_ns / 1e6 / frames
     metal_ms = metal_ns / 1e6 / frames
     print(
-        f"  ms/klatkę: razem {wall * 1000 / frames:.2f}, emu_start {emu_ms:.2f} "
-        f"(w tym rasteryzacja {raster_ms:.2f}), prezentacja {metal_ms:.2f}"
+        f"  ms/frame: total {wall * 1000 / frames:.2f}, emu_start {emu_ms:.2f} "
+        f"(w tym rasterization {raster_ms:.2f}), presentation {metal_ms:.2f}"
     )
-    print(f"  wywołania emu_start na klatkę: {calls / frames:.0f}")
+    print(f"  emu_start calls per frame: {calls / frames:.0f}")
 
 
 parser = argparse.ArgumentParser(description=__doc__)

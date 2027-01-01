@@ -12,7 +12,7 @@ if args and args[0] == "--native-leaves":
     args = args[1:]
 
 if len(args) < 2:
-    raise SystemExit("Użycie: play_metal.py [--native-leaves] <baseline_dir> <game_dir> [args...]")
+    raise SystemExit("Usage: play_metal.py [--native-leaves] <baseline_dir> <game_dir> [args...]")
 
 import os
 
@@ -38,7 +38,7 @@ d3d.raster.flush_metal.restype = None
 d3d.raster.draw_seconds.restype = C.c_double
 d3d.raster.configure_raster.argtypes = [C.c_char_p]
 if d3d.raster.configure_raster(bytes(location / "raster.metal")):
-    raise RuntimeError("Nie można zainicjalizować rasteryzatora Metal")
+    raise RuntimeError("Could not initialize the Metal rasterizer")
 
 if use_native_leaves:
     d3d.raster.call_raster_native.argtypes = [C.c_uint32, C.c_void_p, C.c_uint32, C.c_uint32]
@@ -79,7 +79,7 @@ else:
     if name in ("lstrcmpiA","lstrcmpA"):"""
 
     if any(source.count(hook) != 1 for hook in (old_lookup, old_bind, old_dispatch)):
-        raise RuntimeError("Referencyjny dispatch w run.py uległ zmianie")
+        raise RuntimeError("The reference dispatch in run.py has changed")
 
     native_path = location.parent / "perf-register-batch" / "llvm-fp" / "target-x87-leaves.dylib"
     native_lib = C.CDLL(str(native_path))

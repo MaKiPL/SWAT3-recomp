@@ -66,4 +66,4 @@ with TemporaryDirectory() as directory:
             assert registers[4] == stack + 4 and registers[10] == 0
             assert memory[output:output + 4] == cpu.mem_read(output, 4)
 
-print(f"{len(ops)*4} zgodne próby instrukcji x87")
+print(f"{len(ops)*4} matching x87 instruction checks")

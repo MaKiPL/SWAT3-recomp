@@ -31,4 +31,4 @@ assert invoke(return_pc,0xdead0000)==(1,sp+4)
 assert invoke(entry,return_pc,0xdead0000)==(5,sp+4)
 assert invoke(entry,return_pc,0xdead0000)==(5,sp+4)
 assert pooled.engine_count==1 and pooled.guest_calls==3
-print("Trzy zgodne powroty w jednej instancji Unicorn")
+print("Three matching returns in one Unicorn instance")
