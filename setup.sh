@@ -23,6 +23,27 @@ check_python() {
     "$1" -c 'import sys; sys.exit("Python 3.12 or newer is required") if sys.version_info < (3, 12) else None'
 }
 
+build_current_llvm() {
+    trace=$1
+    runtime="$here/.llvm-runtime"
+    mkdir -p "$runtime"
+    stage=$(mktemp -d "$runtime/build.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    "$SWAT3_PYTHON" "$here/recompiler/trace_lift.py" "$exe" "$trace" \
+        "$stage/current.dylib" --entry 0x557a20
+    cp "$trace" "$stage/mission-n.tsv"
+    mv "$stage/current.dylib" "$runtime/current.dylib"
+    mv "$stage/current.json" "$runtime/current.json"
+    mv "$stage/mission-n.tsv" "$runtime/mission-n.tsv"
+}
+
+if [ "${2:-}" = --llvm-only ]; then
+    SWAT3_PYTHON=${SWAT3_PYTHON:-$here/.venv/bin/python}
+    check_python "$SWAT3_PYTHON"
+    build_current_llvm "${3:-$here/.llvm-runtime/mission-n.tsv}"
+    exit 0
+fi
+
 if [ -z "${SWAT3_PYTHON:-}" ]; then
     SWAT3_PYTHON="$here/.venv/bin/python"
     if [ ! -x "$SWAT3_PYTHON" ]; then
@@ -51,3 +72,8 @@ sh metal-raster/build-native-runtime.sh
 sh perf-register-batch/build-perf-tools.sh
 sh perf-register-batch/llvm-fp/build-release-targets.sh "$exe"
 shasum -a 256 < "$exe" > .release-build
+if [ -n "${SWAT3_LLVM_TRACE:-}" ]; then
+    build_current_llvm "$SWAT3_LLVM_TRACE"
+elif [ -r "$here/.llvm-runtime/mission-n.tsv" ]; then
+    build_current_llvm "$here/.llvm-runtime/mission-n.tsv"
+fi

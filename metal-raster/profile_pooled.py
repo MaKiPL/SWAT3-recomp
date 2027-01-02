@@ -37,11 +37,13 @@ if trace_path := os.getenv("SWAT_MISSION_TRACE"):
     fallback_x87.execution_trace = trace
 shared_path = os.getenv("SWAT_MISSION_LLVM")
 if shared_path:
-    if trace or os.getenv("SWAT_ISOLATE") != "1":
-        raise RuntimeError("Mission LLVM candidate requires benchmark mode with tracing disabled")
+    if trace:
+        raise RuntimeError("LLVM and execution tracing require separate runs")
     path = Path(shared_path).resolve()
-    shared_lib = C.CDLL(str(path))
     report = json.loads(path.with_suffix(".json").read_text())
+    if not report.get("entry_hooks") and os.getenv("SWAT_ISOLATE") != "1":
+        raise RuntimeError("Interactive LLVM requires a point-hook candidate")
+    shared_lib = C.CDLL(str(path))
     entries = report["lifted_entries"] if "lifted_entries" in report else report["closed_entries"]
     fallback_x87.requires_eflags = {int(address, 16) for address in report.get("requires_eflags", ())}
     fallback_x87.shared_functions = {

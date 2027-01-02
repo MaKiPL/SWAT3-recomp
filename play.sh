@@ -4,12 +4,12 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case "${1:-}" in
     -h|--help)
-        echo 'Usage: sh play.sh [GOG_GAME_DIR] [--benchmark|baseline]'
+        echo 'Usage: sh play.sh [GOG_GAME_DIR] [--release|--benchmark|baseline]'
         echo '       sh play.sh GOG_GAME_DIR --benchmark-llvm PATH_TO_CANDIDATE.dylib'
         exit 0 ;;
 esac
 game=$(CDPATH= cd -- "${1:-${SWAT3_GAME_DIR:-$here/../SWAT3}}" && pwd)
-mode=${2:-metal}
+mode=${2:-current}
 case "$mode" in
     --benchmark-llvm)
         candidate=${3:-}
@@ -25,7 +25,7 @@ case "$mode" in
         SWAT_MISSION_LLVM="$candidate_dir/$(basename -- "$candidate")"
         export SWAT_MISSION_LLVM
         unset SWAT_MISSION_TRACE SWAT_MISSION_TRACE_LOAD ;;
-    metal|--benchmark|baseline)
+    current|metal|--release|--benchmark|baseline)
         unset SWAT_MISSION_LLVM ;;
     *) echo "Unknown mode: $mode" >&2; exit 64 ;;
 esac
@@ -73,8 +73,22 @@ if [ "$mode" != baseline ] &&
 fi
 
 compiler="$here/perf-register-batch/llvm-fp"
-if [ "$mode" = --benchmark-llvm ] &&
-   [ "$compiler/mixed_bridge.c" -nt "$here/metal-raster/mixed_bridge.dylib" ]; then
+if [ "$mode" = current ]; then
+    candidate="$here/.llvm-runtime/current.dylib"
+    if { [ ! -r "$candidate" ] || [ ! -r "${candidate%.dylib}.json" ]; } &&
+       [ -r "$here/.llvm-runtime/mission-n.tsv" ]; then
+        SWAT3_PYTHON="$python_bin" sh "$here/setup.sh" "$game" --llvm-only
+    fi
+    if [ -r "$candidate" ] && [ -r "${candidate%.dylib}.json" ]; then
+        SWAT_MISSION_LLVM="$candidate"
+        export SWAT_MISSION_LLVM
+    else
+        echo "No local LLVM build installed. Using the release runtime." >&2
+    fi
+fi
+if [ -n "${SWAT_MISSION_LLVM:-}" ] &&
+   { [ "$compiler/mixed_bridge.c" -nt "$here/metal-raster/mixed_bridge.dylib" ] ||
+     [ "$here/recompiler/cpu_state.h" -nt "$here/metal-raster/mixed_bridge.dylib" ]; }; then
     SWAT3_PYTHON="$python_bin" sh "$here/metal-raster/build-metal.sh"
 fi
 if [ "$mode" != baseline ] &&

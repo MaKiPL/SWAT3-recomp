@@ -77,4 +77,6 @@ TOP zero, and control word 0x037f at the Unicorn boundary. The
 `profile trace_candidate` row reports entry count, native hits, skips, and
 dispatch misses, in that order. `profile LLVM subroutines` reports the number
 of pooled Unicorn calls during frames 5–150 and the per-frame average.
-The regular launcher uses the release runtime.
+The interactive launcher uses the local point-hook build installed by
+`sh setup.sh /path/to/SWAT3 --llvm-only /path/to/mission-n.tsv`.
+`--release` selects the release runtime for interactive play.
