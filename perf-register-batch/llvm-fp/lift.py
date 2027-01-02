@@ -19,7 +19,7 @@ class Skip(Exception):
 
 
 def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_state=False,dispatch_jumps=(),
-         full_flags=False):
+         full_flags=False,coalesce_x87=False):
     jump_targets = jump_targets or {}
 
     def reject(reason):
@@ -78,9 +78,13 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
         store(regs['esp'],op('add',x,n))
         return a
     def label(a):return f'%b{a:x}'
+    targets={i.operands[0].imm for i in code.values() if i.mnemonic.startswith('j') and i.operands[0].type==IMM}
+    targets.update(destination for destinations in jump_targets.values() for destination in destinations)
+    transparent=frozenset(m for m in FLAG_TRANSPARENT if not m.startswith('f') and m!='wait')
+    stack_runs=x87.stack_runs(code,targets|{start},transparent) if coalesce_x87 and full_flags else {}
     if full_flags:
         eflags=val('getelementptr i32, ptr %r, i32 32')
-        entry_sp=load(regs['esp']) if jump_targets else None
+        entry_sp=load(regs['esp']) if jump_targets or stack_runs else None
     def bit(flags,mask):
         return val(f'icmp ne i32 {op("and",flags,mask)}, 0')
     def flag_condition(branch):
@@ -151,10 +155,9 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
     predicates = {CC[code[address].mnemonic] for address in joined_branches}
     flag_slots = {pred: val('alloca i1') for pred in sorted(predicates)}
     put('br label '+label(start))
-    targets={i.operands[0].imm for i in code.values() if i.mnemonic.startswith('j') and i.operands[0].type==IMM}
-    targets.update(destination for pc in code for destination in jump_targets.get(pc, ()))
     pending={}
     handled={}
+    run_depths={}
     for pc,i in sorted(code.items()):
 
         lines.append(f'b{pc:x}:')
@@ -203,8 +206,23 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
             put('br label '+label(nxt))
             continue
         if m.startswith('f') or m=='wait':
+            depth=known_depths.get(pc) if known_depths else None
+            if pc in stack_runs:
+                minimum,maximum,offsets=stack_runs[pc]
+                slot=val('getelementptr i32, ptr %r, i32 10')
+                base=load(slot)
+                inside=val(f'icmp ule i32 {op("sub",base,minimum)}, {maximum-minimum}')
+                put(f'br i1 {inside}, label %x87_run_{pc:x}, label %x87_fallback_{pc:x}')
+                lines.append(f'x87_fallback_{pc:x}:')
+                result=val(f'call i32 @dispatch_continuation(i32 {pc}, ptr %m, ptr %r, i32 {entry_sp})')
+                put('ret i32 '+result)
+                lines.append(f'x87_run_{pc:x}:')
+                run_depths.update({address:(base,offset) for address,offset in offsets.items()})
+            if pc in run_depths:
+                base,offset=run_depths[pc]
+                depth=op('add',base,offset) if offset else base
             x87.translate(i,put,val,loc,op,load,store,reject,
-                          known_depths.get(pc) if known_depths else None, shared_state)
+                          depth, shared_state)
             put('br label '+label(nxt))
             continue
         if m in ('jecxz', 'jcxz'):

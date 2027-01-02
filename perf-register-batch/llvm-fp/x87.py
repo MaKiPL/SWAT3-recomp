@@ -1,6 +1,61 @@
 """Binary64 approximation. Guest state words 10,11,12..27: depth,CW,8 doubles."""
 from capstone.x86_const import X86_OP_MEM as MEM,X86_OP_REG as REG
 
+def stack_effect(instruction):
+    """Return required input slots and a fixed depth delta for straight-line lowering."""
+    opcode=instruction.mnemonic
+    if opcode in ('fld','fild','fld1','fldz','fldlg2','fldpi'):
+        required,delta=0,1
+    elif opcode in ('wait','fnstsw','fnstcw','fldcw','fnclex','fxam'):
+        required,delta=0,0
+    elif opcode in ('fcompp',):
+        required,delta=2,-2
+    elif opcode in ('fpatan','fyl2x'):
+        required,delta=2,-1
+    elif opcode in ('fxch','fscale','fprem'):
+        required,delta=2,0
+    elif opcode in ('fstp','fistp','fcomp','faddp','fsubp','fsubrp','fmulp','fdivp','fdivrp'):
+        required,delta=1,-1
+    elif opcode in ('fst','fcom','fchs','fabs','fsqrt','fsin','fcos','fiadd','fisub','fisubr',
+                    'fimul','fidiv','fidivr','fadd','fsub','fsubr','fmul','fdiv','fdivr'):
+        required,delta=1,0
+    else:
+        return None
+    if opcode in ('fcom','fcomp') and not instruction.operands:
+        required=2
+    for operand in instruction.operands:
+        if operand.type==REG:
+            name=instruction.reg_name(operand.reg)
+            if name.startswith('st('):
+                required=max(required,int(name[3])+1)
+    return required,delta
+
+
+def stack_runs(code,targets,transparent):
+    """Group fixed-depth x87 operations along a single straight-line path."""
+    runs={}
+    current={}
+    offset,minimum,maximum=0,0,8
+    previous_end=None
+    for pc,instruction in sorted(code.items()):
+        effect=stack_effect(instruction)
+        if pc!=previous_end or pc in targets or (effect is None and instruction.mnemonic not in transparent):
+            if len(current)>=3 and minimum<=maximum:
+                runs[next(iter(current))]=(minimum,maximum,current)
+            current={}
+            offset,minimum,maximum=0,0,8
+        if effect is not None:
+            required,delta=effect
+            current[pc]=offset
+            minimum=max(minimum,required-offset)
+            maximum=min(maximum,8-offset,8-offset-delta)
+            offset+=delta
+        previous_end=pc+instruction.size
+    if len(current)>=3 and minimum<=maximum:
+        runs[next(iter(current))]=(minimum,maximum,current)
+    return runs
+
+
 def translate(i,put,val,loc,op,load,store,Skip,known_depth=None,shared_state=False):
     m=i.mnemonic
     args=i.operands
