@@ -29,6 +29,7 @@ SWAT3/
 # Local recompilation output
 .release-build
 /.llvm-runtime/
+/.swat3-settings/
 /recompiler/build.key
 /recompiler/calls.tsv
 /recompiler/coverage.tsv

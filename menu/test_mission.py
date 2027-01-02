@@ -3,6 +3,38 @@ from pathlib import Path
 import vfs,d3d,dd
 
 class Files(unittest.TestCase):
+    def test_settings_survive_reopen(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            game = Path(root) / 'game'
+            game.mkdir()
+            original = game / 'Swat.cfg'
+            defaults = b'res=1280 720\r\n'
+            original.write_bytes(defaults)
+            saved = Path(root) / 'settings' / 'Swat.cfg'
+            with patch.object(vfs, 'settings_path', return_value=saved), patch.dict(
+                'os.environ', {'SWAT_ISOLATE': '0'}
+            ):
+                stream, error = vfs.open_virtual(game, b'C:\\Swat3\\.\\SWAT.CFG', 0x80000000, 3)
+                self.assertEqual(error, 0)
+                with stream:
+                    self.assertEqual(stream.read(), defaults)
+
+                changed = defaults + b'changed keyboard mapping\r\n'
+                stream, error = vfs.open_virtual(game, b'.\\swat.cfg', 0x40000000, 2)
+                self.assertEqual(error, 183)
+                with stream:
+                    stream.write(changed)
+                    self.assertFalse(saved.exists())
+                    stream.commit()
+
+                stream, error = vfs.open_virtual(game, b'Swat.cfg', 0x80000000, 3)
+                self.assertEqual(error, 0)
+                with stream:
+                    self.assertEqual(stream.read(), changed)
+                self.assertEqual(original.read_bytes(), defaults)
+
     def test_temporary_scene(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root)

@@ -45,6 +45,7 @@ for t in p.DIRECTORY_ENTRY_IMPORT:
 import d3d;d3d.setup(wr,imports)
 import movie;movie.setup(wr,imports)
 import screen,dd;dd.setup(wr,imports)
+import vfs
 dd.extend_display_modes(B)
 tls={}; files={}; finders={}; maps={}; views=set(); err=0; map_next=0x10000000
 from arena import Arena
@@ -205,6 +206,15 @@ def run(a):
         views.remove(arg(1));arena.free(arg(1));return back(1,1)
     if name=='CloseHandle':
         maps.pop(arg(1),None)
+        stream=files.get(arg(1))
+        if isinstance(stream,vfs.SettingsWriter):
+            try:
+                stream.commit()
+            except OSError as exc:
+                print(f"Could not save SWAT 3 settings: {exc}",file=sys.stderr)
+                return back(0,1)
+            files[arg(1)]=None
+            stream.close()
         return back(1,1)
     if name=='SetEvent':
         sound_device.signal(arg(1))
@@ -404,7 +414,6 @@ def run(a):
         section=string(arg(1)).decode('cp1252')
         match=next((x for x in config.sections() if x.lower()==section.lower()),section)
         val=config.get(match,string(arg(2)).decode('cp1252'),fallback=string(arg(3)).decode('cp1252')).encode('cp1252')[:arg(5)-1]
-        import vfs
         val=vfs.resource_paths(game,section,string(arg(2)),val)[:max(0,arg(5)-1)]
         if arg(5):put(arg(4),val+bytes(1))
         return back(len(val),6)
@@ -429,7 +438,6 @@ def run(a):
         t=datetime.datetime.now()
         put(arg(1),struct.pack('<8H',t.year,t.month,(t.weekday()+1)%7,t.day,t.hour,t.minute,t.second,t.microsecond//1000));return back(0,1)
     if name in ('FindFirstFileA','FindNextFileA'):
-        import vfs
         first=name=='FindFirstFileA'
         h=0x10000+len(finders) if first else arg(1)
         if first:finders[h]=vfs.matches(game,string(arg(1)))
@@ -441,12 +449,10 @@ def run(a):
         return back(h if first else 1,2)
     if name=='FindClose':return back(1,1)
     if name=='DeleteFileA':
-        import vfs
         if vfs.overlay.pop(vfs.relative(string(arg(1))),None) is None:
             err=2;return back(0,1)
         return back(1,1)
     if name=='CreateFileA':
-        import vfs
         stream,err=vfs.open_virtual(game,string(arg(1)),arg(2),arg(5))
         if stream is None:return back(-1,7)
         h=0x20000+len(files);files[h]=stream

@@ -1,6 +1,9 @@
 import fnmatch
+import hashlib
 import io
 import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 def resolve(root,b):
     s=b.decode('cp1252').replace('\\','/')
@@ -82,7 +85,52 @@ def relative(name):
     name=name.lower().replace(b'\\',b'/')
     return name[9:] if name.startswith(b'c:/swat3/') else name
 
+
+class SettingsWriter(io.BytesIO):
+    def __init__(self, path, data):
+        super().__init__(data)
+        self.path = path
+
+    def commit(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=self.path.parent, delete=False) as pending:
+            temporary = Path(pending.name)
+            try:
+                pending.write(self.getvalue())
+                pending.close()
+                temporary.replace(self.path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+
+def open_settings(path, original, access, mode):
+    try:
+        source = path if path.is_file() else original
+        exists = bool(source and source.is_file())
+        if mode == 1 and exists:
+            return None, 80
+        if mode in (3, 5) and not exists:
+            return None, 2
+        if mode in (1, 2, 5) or not exists:
+            stream = SettingsWriter(path, b'')
+        elif access & 0x40000000:
+            stream = SettingsWriter(path, source.read_bytes())
+        else:
+            stream = source.open('rb')
+        return stream, 183 if exists and mode in (2, 4) else 0
+    except OSError:
+        return None, 5
+
+
+def settings_path(root):
+    installation = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+    return Path(__file__).resolve().parents[1] / '.swat3-settings' / installation / 'Swat.cfg'
+
+
 def open_virtual(root,name,access,mode):
+    key = b'/'.join(part for part in relative(name).split(b'/') if part not in (b'', b'.'))
+    if key == b'swat.cfg' and os.getenv('SWAT_ISOLATE') != '1':
+        return open_settings(settings_path(root), resolve(root, name), access, mode)
     path=resolve(root,name)
     key=relative(name)
     exists=key in overlay or bool(path and path.is_file())
