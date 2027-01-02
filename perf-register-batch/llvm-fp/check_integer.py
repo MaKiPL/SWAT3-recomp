@@ -61,3 +61,46 @@ with TemporaryDirectory() as directory:
                 assert registers[0]==product&0xffffffff and registers[2]==product>>32
 
 print(f"{len(cases)*8} matching wide multiplication and condition flag checks")
+
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EFLAGS, UC_X86_REG_ESP
+
+forms={
+    0x1800:bytes.fromhex("11c8c3"),       # adc eax, ecx
+    0x1810:bytes.fromhex("19c8c3"),       # sbb eax, ecx
+    0x1820:bytes.fromhex("6611c8c3"),     # adc ax, cx
+    0x1830:bytes.fromhex("18c8c3"),       # sbb al, cl
+    0x1840:bytes.fromhex("39c819c0c3"),   # cmp eax, ecx; sbb eax, eax
+}
+cpu=Uc(UC_ARCH_X86,UC_MODE_32)
+cpu.mem_map(0,0x4000)
+cpu.mem_write(0x2000,struct.pack("<I",0x900))
+with TemporaryDirectory() as directory:
+    path=Path(directory)/"flags.ll"
+    path.write_text("declare i8 @llvm.ctpop.i8(i8)\n"+"\n".join(
+        lift(pc,{i.address:i for i in disassembler.disasm(code,pc)},full_flags=True)
+        for pc,code in forms.items()))
+    binary=path.with_suffix(".dylib")
+    subprocess.run(["clang","-Wno-override-module","-O2","-dynamiclib",str(path),"-o",str(binary)],check=True)
+    lib=CDLL(str(binary))
+    memory=create_string_buffer(0x4000)
+    struct.pack_into("<I",memory,0x2000,0x900)
+    values=(0,1,0x7f,0x80,0xff,0x7fff,0x8000,0x7fffffff,0x80000000,0xffffffff)
+    for pc,code in forms.items():
+        cpu.mem_write(pc,code)
+        function=getattr(lib,f"f{pc:x}")
+        function.argtypes=[c_void_p,POINTER(c_uint32)]
+        function.restype=c_uint32
+        for left in values:
+            for right in values:
+                for carry in (0,1):
+                    for register,value in ((UC_X86_REG_EAX,left),(UC_X86_REG_ECX,right),
+                                           (UC_X86_REG_ESP,0x2000),(UC_X86_REG_EFLAGS,2|carry)):
+                        cpu.reg_write(register,value)
+                    cpu.emu_start(pc,0x900)
+                    words=(c_uint32*34)()
+                    words[0],words[1],words[4],words[32]=left,right,0x2000,2|carry
+                    assert function(memory,words)==0x900
+                    assert words[0]==cpu.reg_read(UC_X86_REG_EAX)
+                    assert (words[32]^cpu.reg_read(UC_X86_REG_EFLAGS))&0x8d5==0
+print("1,000 matching ADC/SBB register and EFLAGS results")

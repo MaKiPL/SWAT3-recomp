@@ -14,10 +14,23 @@ GuestFunction lookup_guest_function(uint32_t target) {
     return offset < swat_text_size ? swat_guest_functions[offset] : NULL;
 }
 
+static uint32_t fallback_target(uint32_t target, void *memory, CPUState *state) {
+    if (fallback) {
+        uint32_t resume = fallback(target, memory, state);
+        if (resume && !state->fault_eip) return resume;
+    }
+    if (!state->fault_eip) state->fault_eip = target;
+    return 0;
+}
+
 uint32_t dispatch(uint32_t target, void *memory, CPUState *state) {
     GuestFunction function = lookup_guest_function(target);
-    if (function) return function(memory, state);
-    if (fallback) return fallback(target, memory, state);
-    state->fault_eip = target;
-    return 0;
+    return function ? function(memory, state) : fallback_target(target,memory,state);
+}
+
+uint32_t dispatch_continuation(uint32_t target, void *memory, CPUState *state, uint32_t return_slot) {
+    state->return_slot=return_slot;
+    uint32_t next=fallback_target(target,memory,state);
+    state->return_slot=0;
+    return next;
 }

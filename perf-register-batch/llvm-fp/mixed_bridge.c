@@ -4,6 +4,7 @@
 #include <mach/mach_time.h>
 #include <string.h>
 #include <unicorn/unicorn.h>
+#include "../../recompiler/cpu_state.h"
 
 typedef uint32_t (*NativeRoutine)(uint8_t *,uint32_t *);
 typedef struct {
@@ -19,11 +20,45 @@ static int enabled=1;
 static NativeRoutine const *shared_table;
 static uint32_t shared_base, shared_size;
 static uint64_t shared_fallbacks;
-uint32_t resume_shared_guest(uint32_t target, void *memory, void *state) {
-    (void)memory;
-    (void)state;
+static GuestFallback shared_subroutine;
+typedef int (*NativeCRT)(uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t *);
+typedef int (*NativeWin32)(uint32_t, void *, uint32_t, uint32_t *, uint32_t *);
+typedef void (*NativeRaster)(uint32_t, void *, uint32_t, uint32_t);
+static NativeCRT shared_crt;
+static NativeWin32 shared_win32;
+static NativeRaster shared_raster;
+static uint32_t shared_memory_size;
+void bind_shared_crt(NativeCRT function) { shared_crt=function; }
+void bind_shared_win32(NativeWin32 function) { shared_win32=function; }
+void bind_shared_raster(NativeRaster function, uint32_t size) {
+    shared_raster=function;
+    shared_memory_size=size;
+}
+
+void bind_shared_subroutine(GuestFallback function) { shared_subroutine=function; }
+
+uint32_t resume_shared_guest(uint32_t target, void *memory, CPUState *state) {
+    uint32_t sp=state->gpr[4], value=0, cleanup=4;
+    if (!state->return_slot && state->arena_end>=40 && sp<=state->arena_end-40) {
+        uint32_t size=shared_memory_size ? shared_memory_size : state->arena_end;
+        int handled=shared_crt && shared_crt(target,memory,size,sp,&value);
+        if (!handled && shared_win32) handled=shared_win32(target,memory,sp,&value,&cleanup);
+        if (!handled && shared_raster && target>=0x90000 && target<=0x90030 && !(target&15)) {
+            static const unsigned words[]={3,3,6,8};
+            shared_raster(target,memory,shared_memory_size,sp);
+            cleanup=4+words[(target-0x90000)>>4]*4;
+            handled=1;
+        }
+        if (handled) {
+            uint32_t next;
+            memcpy(&next,(uint8_t *)memory+sp,sizeof(next));
+            state->gpr[0]=value;
+            state->gpr[4]+=cleanup;
+            return next;
+        }
+    }
     ++shared_fallbacks;
-    return target;
+    return shared_subroutine ? shared_subroutine(target,memory,state) : 0;
 }
 uint64_t shared_fallback_count(void) { return shared_fallbacks; }
 
@@ -72,13 +107,14 @@ static const int general[]={
 
 typedef struct { uint64_t mantissa; uint16_t exponent; } Register80;
 
-static int write_shared_x87(uc_engine *cpu, const uint32_t *state, uint32_t status) {
-    uint32_t top=state[31], count=state[10], tag=0xffff, control=state[11];
+static int write_shared_x87(uc_engine *cpu, const void *words) {
+    CPUState state;
+    memcpy(&state,words,sizeof(state));
+    uint32_t top=state.fpu_top, count=state.fpu_depth, tag=0xffff, control=state.fpu_cw;
     if (top>=8 || count>8) return UC_ERR_ARG;
     for (uint32_t slot=0;slot<count;slot++) {
         unsigned index=(top+count-1-slot)&7;
-        double value;
-        memcpy(&value,state+12+slot*2,sizeof(value));
+        double value=state.st[slot];
         Register80 encoded={0, signbit(value) ? 0x8000 : 0};
         unsigned tag_bits=1;
         if (!isfinite(value)) {
@@ -94,10 +130,76 @@ static int write_shared_x87(uc_engine *cpu, const uint32_t *state, uint32_t stat
         tag=(tag&~(3u<<(index*2)))|(tag_bits<<(index*2));
         if (uc_reg_write(cpu,UC_X86_REG_FP0+index,&encoded)) return UC_ERR_ARG;
     }
-    status=(status&~0x7f00)|(state[28]&0x4700)|(top<<11);
+    uint32_t status=(state.fpu_sw&0xc7ff)|(top<<11);
     return uc_reg_write(cpu,UC_X86_REG_FPTAG,&tag) ||
            uc_reg_write(cpu,UC_X86_REG_FPCW,&control) ||
            uc_reg_write(cpu,UC_X86_REG_FPSW,&status);
+}
+
+static int read_shared_x87(uc_engine *cpu, CPUState *state) {
+    uint32_t status=0, tag=0, control=0;
+    if (uc_reg_read(cpu,UC_X86_REG_FPSW,&status) ||
+        uc_reg_read(cpu,UC_X86_REG_FPTAG,&tag) ||
+        uc_reg_read(cpu,UC_X86_REG_FPCW,&control)) return UC_ERR_ARG;
+
+    unsigned top=(status>>11)&7;
+    unsigned depth=0;
+    while (depth<8 && ((tag>>(2*((top+depth)&7)))&3)!=3) ++depth;
+    for (unsigned offset=depth;offset<8;offset++)
+        if (((tag>>(2*((top+offset)&7)))&3)!=3) return UC_ERR_ARG;
+
+    for (unsigned offset=0;offset<depth;offset++) {
+        Register80 encoded={0};
+        if (uc_reg_read(cpu,UC_X86_REG_FP0+((top+offset)&7),&encoded)) return UC_ERR_ARG;
+        unsigned exponent=encoded.exponent&0x7fff;
+        double value;
+        if (exponent==0x7fff)
+            value=encoded.mantissa==UINT64_C(0x8000000000000000) ? INFINITY : NAN;
+        else
+            value=ldexp((double)encoded.mantissa,(exponent ? (int)exponent : 1)-16383-63);
+        state->st[depth-1-offset]=(encoded.exponent&0x8000) ? -value : value;
+    }
+    state->fpu_depth=depth;
+    state->fpu_top=top;
+    state->fpu_cw=control;
+    state->fpu_sw=status&0xc7ff;
+    return UC_ERR_OK;
+}
+
+/* The caller owns a separate, initialized engine with the same mapped guest
+ * memory. Re-entering uc_emu_start on the suspended engine would replace its
+ * execution state. The guest CALL has already pushed its return address. */
+uint32_t run_shared_subroutine(uc_engine *cpu, uint8_t *memory, size_t size,
+                               uint32_t target, CPUState *state, uint64_t exact_sp,
+                               uint32_t until, uint32_t outer_return) {
+    CPUState result=*state;
+    uint32_t sp=state->return_slot ? state->return_slot : state->gpr[4], expected, pc=0;
+    if (!target || target>=size || size<4 || sp>size-4) return 0;
+    memcpy(&expected,memory+sp,sizeof(expected));
+    if (!expected || expected==target) return 0;
+
+    void *values[8];
+    for (unsigned i=0;i<8;i++) values[i]=result.gpr+i;
+    uint32_t flags=(result.eflags&0xcd5)|2;
+    if (uc_reg_write_batch(cpu,general,values,8) || uc_reg_write(cpu,UC_X86_REG_EFLAGS,&flags) ||
+        write_shared_x87(cpu,&result)) return 0;
+    uc_err error=uc_emu_start(cpu,target,until,0,0);
+    if (uc_reg_read(cpu,UC_X86_REG_EIP,&pc) || uc_reg_read_batch(cpu,general,values,8) ||
+        uc_reg_read(cpu,UC_X86_REG_EFLAGS,&result.eflags)) return 0;
+    int returning=pc==expected &&
+        (exact_sp==UINT64_MAX ? result.gpr[4]>sp : result.gpr[4]==exact_sp);
+    /* A non-local guest return can unwind the native frames. The caller
+     * verifies the outer frame's stack contract before accepting it. */
+    int unwinding=outer_return && pc==outer_return && pc!=expected;
+    if ((error && !(unwinding && error==UC_ERR_FETCH_UNMAPPED && pc>=size)) ||
+        (!returning && !unwinding) || result.gpr[4]>size ||
+        read_shared_x87(cpu,&result)) {
+        fprintf(stderr,"profile trace_subroutine_fault target %x pc %x expected %x esp %x -> %x error %d\n",
+                target,pc,expected,sp,result.gpr[4],error);
+        return 0;
+    }
+    *state=result;
+    return pc;
 }
 
 static void mixed_call(uc_engine *cpu,uint64_t address,uint32_t size,void *user) {
@@ -109,7 +211,7 @@ static void mixed_call(uc_engine *cpu,uint64_t address,uint32_t size,void *user)
         uint32_t offset=(uint32_t)address-shared_base;
         if (offset>=shared_size || !(routine=shared_table[offset])) return;
     }
-    uint32_t shared_words[32]={0};
+    _Alignas(CPUState) uint32_t shared_words[34]={0};
     uint32_t *state=mixed->state;
     if (shared) {
         shared_words[8]=state[8];
@@ -133,16 +235,20 @@ static void mixed_call(uc_engine *cpu,uint64_t address,uint32_t size,void *user)
     void *values[8];
     for (unsigned i=0;i<8;i++) values[i]=state+i;
     if (uc_reg_read_batch(cpu,general,values,8)) goto failed;
+    uint32_t entry_flags=0;
+    if (shared && uc_reg_read(cpu,UC_X86_REG_EFLAGS,&entry_flags)) goto failed;
+    if (shared) state[32]=entry_flags;
 
     if (mixed->requires_x87) {
         memcpy(saved_x87,state+10,sizeof(saved_x87));
         state[10]=0;
         state[11]=control;
-        state[28]=status&0x4700;
+        state[28]=status&(shared ? 0xc7ff : 0x4700);
     }
     int measured=profile_enabled;
     uint64_t started=measured ? mach_absolute_time() : 0;
     uint64_t nested=accounted_ticks;
+    if (shared) ++mixed->hits;
     uint32_t next=routine(mixed->guest,state);
     if (measured) {
         uint64_t elapsed=mach_absolute_time()-started;
@@ -161,10 +267,14 @@ static void mixed_call(uc_engine *cpu,uint64_t address,uint32_t size,void *user)
                 (uint32_t)address,state[9],state[10]);
     }
     if (!next || state[9] || unbalanced || uc_reg_write_batch(cpu,general,values,8) ||
-        (shared && write_shared_x87(cpu,state,status)) ||
+        (shared && write_shared_x87(cpu,state)) ||
         (mixed->requires_x87==1 && uc_reg_write(cpu,UC_X86_REG_FPSW,&status)) ||
         uc_reg_write(cpu,UC_X86_REG_EIP,&next)) goto failed;
-    ++mixed->hits;
+    if (shared) {
+        uint32_t flags=(entry_flags&~0xcd5)|(state[32]&0xcd5);
+        if (uc_reg_write(cpu,UC_X86_REG_EFLAGS,&flags)) goto failed;
+    }
+    if (!shared) ++mixed->hits;
     return;
 failed:
     mixed->failed=1;
@@ -181,4 +291,8 @@ int attach_shared_mixed(uc_engine *cpu, uc_hook *hook, MixedRoutine *routine) {
         return UC_ERR_ARG;
     return uc_hook_add(cpu,hook,UC_HOOK_BLOCK,mixed_call,routine,
                        shared_base,(uint64_t)shared_base+shared_size-1);
+}
+
+int attach_shared_entry(uc_engine *cpu, uc_hook *hook, uint32_t address, MixedRoutine *routine) {
+    return uc_hook_add(cpu,hook,UC_HOOK_CODE,mixed_call,routine,address,address);
 }

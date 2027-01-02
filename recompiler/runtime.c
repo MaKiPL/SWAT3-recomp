@@ -1,10 +1,32 @@
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 typedef uint32_t U;
 typedef unsigned char B;
 static U read32(B *p){U a; memcpy(&a,p,4); return a;}
 static void write32(B *p,U x){memcpy(p,&x,4);}
 static U fail(U *r,U code){r[9]=code;return 0;}
+__attribute__((visibility("hidden"))) double load_guest_f80(const B *bytes){
+    uint64_t mantissa;
+    uint16_t sign_exponent;
+    memcpy(&mantissa,bytes,sizeof(mantissa));
+    memcpy(&sign_exponent,bytes+8,sizeof(sign_exponent));
+    unsigned exponent=sign_exponent&0x7fff;
+    double value=exponent==0x7fff
+        ? (mantissa==UINT64_C(0x8000000000000000) ? INFINITY : NAN)
+        : ldexp((double)mantissa,(exponent ? (int)exponent : 1)-16446);
+    return (sign_exponent&0x8000) ? -value : value;
+}
+__attribute__((visibility("hidden"))) U guest_memmove(B *m,U *r){
+    U sp=r[4],size=r[29];
+    if(size<16 || sp>size-16)return 0;
+    U ret=read32(m+sp),dst=read32(m+sp+4),src=read32(m+sp+8),count=read32(m+sp+12);
+    if(count && (count>size || dst>size-count || src>size-count))return 0;
+    if(count)memmove(m+dst,m+src,count);
+    r[0]=dst;
+    r[4]+=4;
+    return ret;
+}
 // r[29] = guest memory size, r[30] = aligned arena start. Header: span | used.
 __attribute__((visibility("hidden"))) U crt(B *m,U *r,U id){
     U sp=r[4],end=r[29]&~15u,first=r[30];
@@ -55,6 +77,36 @@ __attribute__((visibility("hidden"))) U strings32(B *m,U *r,U kind,U size,U pc){
         if(kind==2)stop=*d==(B)r[0];
         r[7]+=size;r[1]--;
         if(stop)break;
+    }
+    return 1;
+}
+
+__attribute__((visibility("hidden"))) U strings32_flags(B *m,U *r,U kind,U size,U pc){
+    U limit=r[29],mask=size==4 ? UINT32_MAX : (1u<<(size*8))-1;
+    U sign=(mask>>1)+1,step=r[32]&1024 ? 0u-size : size;
+    if(kind<2 && step==size)return strings32(m,r,kind,size,pc);
+    int from_source=kind==0 || kind==3 || kind==4;
+    while(r[1]){
+        if(limit<size || r[7]>limit-size || (from_source && r[6]>limit-size))return fail(r,pc);
+        U source=r[0]&mask,destination=0;
+        if(from_source){
+            source=0;
+            memcpy(&source,m+r[6],size);
+            r[6]+=step;
+        }
+        if(kind<2)memcpy(m+r[7],&source,size);
+        else memcpy(&destination,m+r[7],size);
+        r[7]+=step;
+        --r[1];
+        if(kind>=2){
+            U result=(source-destination)&mask;
+            U flags=(source<destination) | (!__builtin_parity(result&255)<<2) |
+                ((source^destination^result)&16) | (!result<<6) |
+                ((result&sign) ? 128 : 0) |
+                (((source^destination)&(source^result)&sign) ? 2048 : 0);
+            r[32]=(r[32]&~0x8d5u)|flags;
+            if((kind==2 || kind==4) ? !result : result!=0)break;
+        }
     }
     return 1;
 }

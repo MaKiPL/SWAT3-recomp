@@ -45,6 +45,8 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None,shared_state=Fal
         return int(name[3])
     def source(o,integer=False):
         if o.type==REG:return get(st(index(o)))
+        if m=='fld' and o.type==MEM and o.size==10 and shared_state:
+            return val(f'call double @load_guest_f80(ptr {loc(o)})')
         p=mem(o)
         if integer:
             t=f'i{o.size*8}'
@@ -62,14 +64,18 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None,shared_state=Fal
         x=val(f'load i16, ptr {mem(args[0])}, align 1')
         store(cw,val(f'zext i16 {x} to i32'))
         return
-    if m in ('fld','fild','fld1','fldz'):
-        x={'fld1':'1.0','fldz':'0.0'}.get(m) or source(args[0],m=='fild')
+    if m in ('fld','fild','fld1','fldz','fldlg2','fldpi'):
+        x={'fld1':'1.0','fldz':'0.0','fldlg2':'0x3FD34413509F79FF',
+           'fldpi':'0x400921FB54442D18'}.get(m) or source(args[0],m=='fild')
         if known_depth is None:
             guard(val(f'icmp ult i32 {n}, 8'),'push')
         save(slot(n),x)
         set_depth(op('add',n,1))
         return
     status=val('getelementptr i32, ptr %r, i32 28')
+    if m=='fnclex':
+        store(status,op('and',load(status),0x7f00))
+        return
     if m=='fnstsw':
         top=load(top_pointer) if top_pointer is not None else op('and',op('sub',0,n),7)
         topbits=op('shl',top,11)
@@ -135,6 +141,12 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None,shared_state=Fal
         bits=val(f'bitcast double {a} to i64')
         magnitude=val(f'and i64 {bits}, 9223372036854775807')
         save(top,val(f'bitcast i64 {magnitude} to double'))
+    elif m=='fpatan' and shared_state:
+        destination=st(1)
+        numerator=get(destination)
+        save(destination,val(f'call double @atan2(double {numerator}, double {a})'))
+        set_depth(op('sub',n,1))
+        return
     elif m=='fsqrt':
         guard(val(f'fcmp oge double {a}, 0.0'),'sqrt')
         save(top,val(f'call double @llvm.sqrt.f64(double {a})'))

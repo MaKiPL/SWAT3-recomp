@@ -42,12 +42,14 @@ if shared_path:
     path = Path(shared_path).resolve()
     shared_lib = C.CDLL(str(path))
     report = json.loads(path.with_suffix(".json").read_text())
+    entries = report["lifted_entries"] if "lifted_entries" in report else report["closed_entries"]
+    fallback_x87.requires_eflags = {int(address, 16) for address in report.get("requires_eflags", ())}
     fallback_x87.shared_functions = {
         int(address, 16): getattr(shared_lib, f"f{int(address, 16):x}")
-        for address in report["closed_entries"]
+        for address in entries
     }
     if not fallback_x87.shared_functions:
-        raise RuntimeError("Mission LLVM candidate has no closed entries")
+        raise RuntimeError("Mission LLVM candidate has no lifted entries")
 function_timing = None
 timing_begin,timing_end=5,150
 if os.getenv("SWAT_GUEST_TIMING")=="1":
@@ -171,11 +173,13 @@ def present(*args):
         native_enabled = False
         fallback_x87.bridge.enable_mixed(False)
         trace.start()
+        for engine in fallback_x87.active:
+            trace.entry(engine.entry_address)
         for engine in (*fallback_x87.active, *fallback_x87.idle):
             engine.attach_trace()
         print("mission_trace_started", screen.frames)
     mission_frame = screen.mission_frames
-    if shared_path and mission_frame == 1 and prior_frame == 0:
+    if shared_path and fallback_x87.shared_entries is None and mission_frame == 1 and prior_frame == 0:
         fallback_x87.shared_active = True
         for engine in (*fallback_x87.active, *fallback_x87.idle):
             engine.attach_shared()
@@ -202,6 +206,8 @@ def present(*args):
         print("profile raster_switch",mission_frame,mode)
     if mission_frame == 5 and not present.profiling:
         present.profiling=True
+        if shared_path:
+            present.fallback_start=fallback_x87.bridge.shared_fallback_count()
         if dispatch_stats:
             native_lib.enable_dispatch_profile(1)
 
@@ -233,6 +239,9 @@ def present(*args):
         d3d.raster.metal_raster_stats(stats)
         print("profile metal_raster", *stats)
         fallback_x87.report_native()
+        if shared_path:
+            count=fallback_x87.bridge.shared_fallback_count()-present.fallback_start
+            print("profile LLVM subroutines",count,count/145)
         if texture_trace:
             fast_win32.lib.trace_texture_stage(0)
             rows=(TextureStageStat*256)()
@@ -413,12 +422,38 @@ if shared_path:
     bridge.bind_shared_mixed(shared_table, shared_base, shared_size)
     shared_lib.bind_guest_fallback.argtypes = [C.c_void_p]
     shared_lib.bind_guest_fallback.restype = None
+    bridge.bind_shared_subroutine.argtypes = [fallback_x87.Subroutine]
+    bridge.bind_shared_subroutine.restype = None
+    bridge.bind_shared_subroutine(fallback_x87.shared_subroutine)
+    bridge.run_shared_subroutine.argtypes = [
+        C.c_void_p, C.c_void_p, C.c_size_t, C.c_uint32, C.POINTER(C.c_uint32),
+        C.c_uint64, C.c_uint32, C.c_uint32,
+    ]
+    bridge.run_shared_subroutine.restype = C.c_uint32
     shared_lib.bind_guest_fallback(C.cast(bridge.resume_shared_guest, C.c_void_p))
     bridge.shared_fallback_count.argtypes = []
     bridge.shared_fallback_count.restype = C.c_uint64
+    if fast_win32:
+        bridge.bind_shared_win32.argtypes = [C.c_void_p]
+        bridge.bind_shared_win32.restype = None
+        bridge.bind_shared_win32(C.cast(fast_win32.lib.try_fast_win32,C.c_void_p))
+    bridge.bind_shared_raster.argtypes = [C.c_void_p,C.c_uint32]
+    bridge.bind_shared_raster.restype = None
+    new_bind += ";bind_shared_raster(len(M))"
 
     bridge.attach_shared_mixed.argtypes = [C.c_void_p, C.POINTER(C.c_size_t), C.POINTER(fallback_x87.Binding)]
     bridge.attach_shared_mixed.restype = C.c_int
+    if "entry_hooks" in report:
+        hooks = tuple(int(address, 16) for address in report["entry_hooks"] if int(address, 16) in addresses)
+        if not hooks:
+            raise RuntimeError("Mission LLVM candidate has no eligible outer entries")
+        fallback_x87.shared_entries = hooks
+        fallback_x87.shared_active = True
+        bridge.attach_shared_entry.argtypes = [
+            C.c_void_p, C.POINTER(C.c_size_t), C.c_uint32, C.POINTER(fallback_x87.Binding),
+        ]
+        bridge.attach_shared_entry.restype = C.c_int
+        print("profile LLVM point entries",*(hex(address) for address in hooks))
 
 
 
@@ -432,6 +467,10 @@ def bind_host_lookup(*libraries):
             bind.argtypes = [C.c_void_p]
             bind.restype = None
             bind(C.cast(lookup, C.c_void_p))
+
+
+def bind_shared_raster(size):
+    bridge.bind_shared_raster(C.cast(d3d.raster.call_raster_native,C.c_void_p),size)
 
 if os.getenv("SWAT_NATIVE_CRT")=="1":
     variant_fast=os.getenv("SWAT_NATIVE_CRT_FAST")=="1"
@@ -454,6 +493,10 @@ if os.getenv("SWAT_NATIVE_CRT")=="1":
         native_lib.bind_candidate_crt.argtypes=[C.c_void_p]
         native_lib.bind_candidate_crt.restype=None
         native_lib.bind_candidate_crt(C.cast(shim.try_native_crt,C.c_void_p))
+    if shared_path and variant_fast:
+        bridge.bind_shared_crt.argtypes = [C.c_void_p]
+        bridge.bind_shared_crt.restype = None
+        bridge.bind_shared_crt(C.cast(shim.try_native_crt,C.c_void_p))
 if trace:
     # Preserve the Win32/D3D shims but route guest code through Unicorn.
     new_lookup = "    if trace.active and 0x401000 <= a < 0x65d000: return original(a)\n" + new_lookup
@@ -465,6 +508,7 @@ exec(compile(source.replace(old_lookup,new_lookup).replace(old_bind,new_bind),st
     "trace":trace,
     "host_only_targets":host_only_targets,
     "bind_host_lookup":bind_host_lookup,
+    "bind_shared_raster":bind_shared_raster,
     "native_active":lambda address: native_enabled and selected_address in (0,address),
     "surface_barriers":fallback_x87.SURFACE_BARRIERS,
     "host_trace":host_trace,

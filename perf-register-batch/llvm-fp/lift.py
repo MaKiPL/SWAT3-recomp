@@ -18,7 +18,8 @@ class Skip(Exception):
         self.address = address
 
 
-def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_state=False,dispatch_jumps=()):
+def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_state=False,dispatch_jumps=(),
+         full_flags=False):
     jump_targets = jump_targets or {}
 
     def reject(reason):
@@ -77,7 +78,76 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
         store(regs['esp'],op('add',x,n))
         return a
     def label(a):return f'%b{a:x}'
-    joined_inputs, joined_branches = compare_joins(start,code,FLAG_TRANSPARENT,CC,jump_targets)
+    if full_flags:
+        eflags=val('getelementptr i32, ptr %r, i32 32')
+        entry_sp=load(regs['esp']) if jump_targets else None
+    def bit(flags,mask):
+        return val(f'icmp ne i32 {op("and",flags,mask)}, 0')
+    def flag_condition(branch):
+        flags=load(eflags)
+        cf,zf,sf,of,pf=(bit(flags,mask) for mask in (1,64,128,2048,4))
+        signed=val(f'xor i1 {sf}, {of}')
+        below_equal=val(f'or i1 {cf}, {zf}')
+        less_equal=val(f'or i1 {signed}, {zf}')
+        flag,inverted={
+            'e':(zf,False),'ne':(zf,True),'b':(cf,False),'ae':(cf,True),
+            'be':(below_equal,False),'a':(below_equal,True),'l':(signed,False),'ge':(signed,True),
+            'le':(less_equal,False),'g':(less_equal,True),'s':(sf,False),'ns':(sf,True),
+            'o':(of,False),'no':(of,True),'p':(pf,False),'np':(pf,True),
+        }[branch]
+        return val(f'xor i1 {flag}, true') if inverted else flag
+    def pack_flag(flag,mask):
+        return val(f'select i1 {flag}, i32 {mask}, i32 0')
+    def write_flags(result,bits,carry,overflow,aux,old,preserve=0):
+        mask=(1<<bits)-1
+        low=op('and',result,mask) if bits<32 else result
+        zero=val(f'icmp eq i32 {low}, 0')
+        sign=bit(low,1<<(bits-1))
+        byte=val(f'trunc i32 {low} to i8')
+        count=val(f'call i8 @llvm.ctpop.i8(i8 {byte})')
+        parity=val(f'icmp eq i8 {val(f"and i8 {count}, 1")}, 0')
+        bits_to_set=((carry,1),(parity,4),(aux,16),(zero,64),(sign,128),(overflow,2048))
+        result_flags=op('and',old,~(0x8d5&~preserve))
+        for flag,mask in bits_to_set:
+            if not preserve&mask and flag!='false':
+                result_flags=op('or',result_flags,pack_flag(flag,mask))
+        return result_flags
+    def arithmetic(m,args):
+        bits=args[0].size*8
+        a=read(args[0])
+        b=read(args[1]) if len(args)>1 else '1'
+        if bits<32:
+            mask=(1<<bits)-1
+            a,b=(op('and',integer,mask) for integer in (a,b))
+        if m=='neg':
+            a,b='0',a
+        old=load(eflags)
+        if m in ('and','or','xor','test'):
+            result=op('and' if m=='test' else m,a,b)
+            flags=write_flags(result,bits,'false','false','false',old)
+        else:
+            subtract=m in ('sub','sbb','cmp','dec','neg')
+            carry_in=op('and',old,1) if m in ('adc','sbb') else '0'
+            right=val(f'zext i32 {b} to i64')
+            if carry_in!='0':
+                wide_carry=val(f'zext i32 {carry_in} to i64')
+                right=val(f'add i64 {right}, {wide_carry}')
+            left=val(f'zext i32 {a} to i64')
+            operation='sub' if subtract else 'add'
+            wide=val(f'{operation} i64 {left}, {right}')
+            result=val(f'trunc i64 {wide} to i32')
+            carry=val(f'icmp ult i64 {left}, {right}') if subtract else val(f'icmp ugt i64 {wide}, {(1<<bits)-1}')
+            sign_difference=op('xor',a,b)
+            if not subtract:
+                sign_difference=op('xor',sign_difference,-1)
+            overflow=bit(op('and',sign_difference,op('xor',a,result)),1<<(bits-1))
+            aux=bit(op('xor',op('xor',a,b),result),16)
+            flags=write_flags(result,bits,carry,overflow,aux,old,1 if m in ('inc','dec') else 0)
+        if m not in ('cmp','test'):
+            write(args[0],result)
+        store(eflags,flags)
+    joined_inputs, joined_branches = ({},set()) if full_flags else compare_joins(
+        start,code,FLAG_TRANSPARENT,CC,jump_targets)
     predicates = {CC[code[address].mnemonic] for address in joined_branches}
     flag_slots = {pred: val('alloca i1') for pred in sorted(predicates)}
     put('br label '+label(start))
@@ -106,17 +176,22 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
         if m=='ret':
             put('ret i32 '+pop(4+(args[0].imm if args else 0)))
             continue
-        if m in ('rep movsd','rep movsw','rep movsb','rep stosd','rep stosw','rep stosb','repne scasb'):
+        old_strings=('rep movsd','rep movsw','rep movsb','rep stosd','rep stosw','rep stosb','repne scasb')
+        compare_strings=('repe cmpsb','repe cmpsw','repe cmpsd','repne cmpsb','repne cmpsw','repne cmpsd',
+                         'repe scasb','repe scasw','repe scasd','repne scasw','repne scasd')
+        if m in old_strings or full_flags and m in compare_strings:
             if i.addr_size!=4 or any(x in i.prefix for x in (0x64,0x65)):raise reject('rep-address')
-            kind=0 if 'movs' in m else 1 if 'stos' in m else 2
+            kind=(0 if 'movs' in m else 1 if 'stos' in m else 2 if m.startswith('repne scas') else
+                  3 if m.startswith('repe cmps') else 4 if m.startswith('repne cmps') else 5)
             size={'b':1,'w':2,'d':4}[m[-1]]
-            result=val(f'call i32 @strings32(ptr %m, ptr %r, i32 {kind}, i32 {size}, i32 {pc})')
+            helper='strings32_flags' if full_flags else 'strings32'
+            result=val(f'call i32 @{helper}(ptr %m, ptr %r, i32 {kind}, i32 {size}, i32 {pc})')
             ok=val(f'icmp ne i32 {result}, 0')
             put(f'br i1 {ok}, label {label(nxt)}, label %stop{pc:x}')
             lines.append(f'stop{pc:x}:')
             put('ret i32 0')
             continue
-        if m=='sbb' and pc not in targets and pc!=start and args[0].type==REG and args[1].type==REG and args[0].reg==args[1].reg:
+        if not full_flags and m=='sbb' and pc not in targets and pc!=start and args[0].type==REG and args[1].type==REG and args[0].reg==args[1].reg:
             prev=next((x for x in code.values() if x.address+x.size==pc),None)
             if not prev or prev.mnemonic!='neg' or prev.operands[0].type!=REG:raise reject('carry')
             c=val(f'icmp ne i32 {read(prev.operands[0])}, 0')
@@ -141,6 +216,33 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
             continue
         if i.addr_size!=4 or any(o.size not in (1,2,4) for o in args):raise reject('width:'+m)
         if m in ('call','jmp','pop','push') and args[0].size!=4:raise reject('width:'+m)
+        flag_branches=(*CC,'js','jns','jo','jno','jp','jnp')
+        if full_flags and m in flag_branches:
+            condition=flag_condition(m[1:])
+            put(f'br i1 {condition}, label {label(args[0].imm)}, label {label(nxt)}')
+            continue
+        if full_flags and m.startswith('set') and 'j'+m[3:] in flag_branches:
+            condition=flag_condition(m[3:])
+            write(args[0],val(f'zext i1 {condition} to i32'))
+            put('br label '+label(nxt))
+            continue
+        if full_flags and m in ('cmp','test','add','adc','sub','sbb','inc','dec','neg','and','or','xor'):
+            arithmetic(m,args)
+            put('br label '+label(nxt))
+            continue
+        if full_flags and m in ('clc','stc','cmc','cld','std','sahf'):
+            old=load(eflags)
+            if m=='sahf':
+                high=op('and',op('lshr',load(regs['eax']),8),0xd5)
+                flags=op('or',op('and',old,~0xd5),high)
+            elif m=='cmc':
+                flags=op('xor',old,1)
+            else:
+                mask=1024 if m in ('cld','std') else 1
+                flags=op('or',old,mask) if m in ('stc','std') else op('and',old,~mask)
+            store(eflags,flags)
+            put('br label '+label(nxt))
+            continue
         if m=='call':
             target=read(args[0])
             x=op('sub',load(regs['esp']),4)
@@ -169,8 +271,12 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
                     put(f'i32 {destination}, label {label(destination)}')
                 put(']')
                 lines.append(f'switch_failed_{pc:x}:')
-                store(val('getelementptr i32, ptr %r, i32 9'),pc)
-                put('ret i32 0')
+                if full_flags:
+                    result=val(f'call i32 @dispatch_continuation(i32 {target}, ptr %m, ptr %r, i32 {entry_sp})')
+                    put('ret i32 '+result)
+                else:
+                    store(val('getelementptr i32, ptr %r, i32 9'),pc)
+                    put('ret i32 0')
             else:
                 raise reject('indirect-jump')
             continue
@@ -276,12 +382,27 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
             width=args[0].size
             value=val(f'load i{8*width}, ptr {ptr(source)}, align 1')
             put(f'store i{8*width} {value}, ptr {ptr(destination)}, align 1')
-            store(regs['esi'],op('add',source,width))
-            store(regs['edi'],op('add',destination,width))
+            step=width
+            if full_flags:
+                reverse=bit(load(eflags),1024)
+                step=val(f'select i1 {reverse}, i32 {-width}, i32 {width}')
+            store(regs['esi'],op('add',source,step))
+            store(regs['edi'],op('add',destination,step))
         elif m in ('shr','shl','sar'):
             a=read(args[0],m=='sar')
             count=op('and',read(args[1]),31)
-            write(args[0],op(dict(shr='lshr',shl='shl',sar='ashr')[m],a,count))
+            result=op(dict(shr='lshr',shl='shl',sar='ashr')[m],a,count)
+            write(args[0],result)
+            if full_flags:
+                bits=args[0].size*8
+                shift=op('sub',bits,count) if m=='shl' else op('sub',count,1)
+                carry=bit(op('lshr',a,op('and',shift,31)),1)
+                overflow=(bit(op('xor',a,result),1<<(bits-1)) if m=='shl'
+                          else bit(a,1<<(bits-1)) if m=='shr' else 'false')
+                old=load(eflags)
+                changed=write_flags(result,bits,carry,overflow,'false',old)
+                zero=val(f'icmp eq i32 {count}, 0')
+                store(eflags,val(f'select i1 {zero}, i32 {old}, i32 {changed}'))
         elif m=='lea':write(args[0],address(args[1].mem))
         elif m in ('div','idiv') and len(args)==1 and args[0].size==4:
             signed=m=='idiv'
@@ -330,6 +451,12 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
             left=val(f'{extend} i{bits} {left} to i{wide}')
             right=val(f'{extend} i{bits} {right} to i{wide}')
             product=val(f'mul i{wide} {left}, {right}')
+            if full_flags:
+                truncated=val(f'trunc i{wide} {product} to i{bits}')
+                extended=val(f'{extend} i{bits} {truncated} to i{wide}')
+                overflow=val(f'icmp ne i{wide} {product}, {extended}')
+                old=op('and',load(eflags),~0x801)
+                store(eflags,op('or',old,pack_flag(overflow,0x801)))
             if width==1:
                 put(f'store i16 {product}, ptr {regs["eax"]}, align 1')
             else:
@@ -337,6 +464,17 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
                 for register, half in (('eax',product),('edx',high)):
                     value=val(f'trunc i{wide} {half} to i{bits}')
                     put(f'store i{bits} {value}, ptr {regs[register]}, align 1')
+        elif full_flags and m=='imul' and len(args)>=2:
+            bits=args[0].size*8
+            a,b=(val(f'trunc i32 {read(arg)} to i{bits}') if bits<32 else read(arg) for arg in args[-2:])
+            left,right=(val(f'sext i{bits} {integer} to i64') for integer in (a,b))
+            product=val(f'mul i64 {left}, {right}')
+            result=val(f'trunc i64 {product} to i{bits}')
+            extended=val(f'sext i{bits} {result} to i64')
+            overflow=val(f'icmp ne i64 {product}, {extended}')
+            old=op('and',load(eflags),~0x801)
+            store(eflags,op('or',old,pack_flag(overflow,0x801)))
+            write(args[0],val(f'zext i{bits} {result} to i32') if bits<32 else result)
         elif m in ('and','or','xor','add','sub','imul') and len(args)>=2:
             write(args[0],op('mul' if m=='imul' else m,*map(read,args[-2:])))
         elif m in ('inc','dec','not','neg'):

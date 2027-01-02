@@ -27,7 +27,7 @@ From the repository root, collect a single trace and build a candidate library:
 
 ```sh
 SWAT_MISSION_TRACE=/absolute/path/mission-n.tsv sh play.sh /path/to/SWAT3 --benchmark
-.venv/bin/python recompiler/trace_lift.py /path/to/SWAT3/swat.exe /absolute/path/mission-n.tsv /absolute/path/mission-n.dylib
+.venv/bin/python recompiler/trace_lift.py /path/to/SWAT3/swat.exe /absolute/path/mission-n.tsv /absolute/path/mission-n.dylib --entry 0x557a20
 ```
 
 Tracing begins at the first displayed gameplay frame, before the measured
@@ -39,7 +39,9 @@ records unique guest EIPs and source/target pairs. A saved trace is never
 overwritten. The benchmark must complete before the trace is published.
 Address-size and far-transfer variants the tracer cannot resolve are counted.
 
-The builder starts from observed entries and follows direct calls recursively,
+The builder starts from observed entries, including frames already active
+when tracing begins. Use `--entry` to include an outer entry explicitly when
+reusing a capture from before active frames were recorded. The builder follows direct calls recursively,
 including calls on paths outside the recording. It also checks bounded MSVC
 jump tables and uses observed indirect targets. It writes a JSON report beside
 the candidate. An observed switch edge does not establish that all possible
@@ -47,12 +49,17 @@ targets were exercised. Dynamic dispatch misses remain possible. The report
 distinguishes lifted functions from distinct observed instructions they cover.
 
 The candidate uses one pointer slot per byte of guest text for constant-time
-dispatch. Native calls share `CPUState`, including x87 slots, depth, TOP,
-status, and control word. The current x87 representation uses binary64 and
-does not model the full 80-bit format or every exception. A dispatch miss
-calls the bound fallback with the same CPUState. Without a bound fallback it
-reports the unresolved guest EIP in CPUState. The regular launcher does not
-activate this library.
+dispatch. Native calls share `CPUState`, including arithmetic EFLAGS, x87 slots, depth, TOP,
+status, and control word. The current x87 representation uses binary64.
+A dispatch miss runs the guest callee on a separate pooled Unicorn engine
+mapped to the same memory. The bridge stops at the return EIP already on the
+guest stack, validates stack cleanup and copies the resulting registers and
+x87 state back before LLVM resumes. The stack-probe convention allows the
+guest stack to grow across that return. A validated non-local return to the
+suspended Unicorn caller unwinds the native frames. A fault or incompatible
+return reports the guest target in `CPUState`. A switch case that falls back
+to Unicorn keeps the native function's original guest return slot. Recognized
+CRT, Win32 and raster calls can use the existing native shims directly.
 
 Use the two launcher modes to compare the regular runtime with the candidate:
 
@@ -61,11 +68,13 @@ sh play.sh /path/to/SWAT3 --benchmark
 sh play.sh /path/to/SWAT3 --benchmark-llvm /absolute/path/mission-n.dylib
 ```
 
-The LLVM benchmark reads the closed entry set from the JSON report adjacent
-to the library and installs one Unicorn block hook at the start of gameplay.
-Entries served by the release bridge retain their release hooks. Candidate
-entries require an empty x87 stack and the default control word on entry.
-The bridge can return native ST(0) to Unicorn and can resume the guest at a
-previously unseen dispatch target. The `profile trace_candidate` row reports
-entry count, native hits, skips, and dispatch misses, in that order. The
-normal release target lists are independent of this build.
+The LLVM benchmark reads `lifted_entries` from the adjacent JSON report.
+It installs single-address Unicorn code hooks at `entry_hooks`, which are
+active from startup so the outer loop can enter LLVM before gameplay.
+Reports without `entry_hooks` use the older gameplay block-hook path.
+Entries served by the release bridge retain their release hooks. Candidate entries require an empty x87 stack,
+TOP zero, and control word 0x037f at the Unicorn boundary. The
+`profile trace_candidate` row reports entry count, native hits, skips, and
+dispatch misses, in that order. `profile LLVM subroutines` reports the number
+of pooled Unicorn calls during frames 5–150 and the per-frame average.
+The regular launcher uses the release runtime.

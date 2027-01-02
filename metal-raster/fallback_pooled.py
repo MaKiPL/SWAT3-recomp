@@ -3,6 +3,7 @@ from collections import Counter
 import ctypes as C
 from pathlib import Path
 import struct
+import traceback
 
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE, UC_PROT_READ, UC_PROT_EXEC, UcError
 from unicorn.x86_const import (
@@ -25,11 +26,14 @@ native_hits=Counter()
 native_skips=Counter()
 owner=None
 idle=[]
+subroutine_idle=[]
 engine_count=0
 guest_calls=0
 native_library=None
 shared_functions={}
 shared_active=False
+shared_entries=None
+requires_eflags=set()
 native_crt=None
 fast_win32=None
 native_arena=None
@@ -48,10 +52,15 @@ class Binding(C.Structure):
 
 bridge=C.CDLL(str(Path(__file__).with_name("mixed_bridge.dylib")))
 bridge.attach_mixed.argtypes=[C.c_void_p,C.POINTER(C.c_size_t),C.c_uint64,C.POINTER(Binding)]
+Subroutine=C.CFUNCTYPE(C.c_uint32,C.c_uint32,C.c_void_p,C.POINTER(C.c_uint32))
+
+
+def probe_return_sp(address,sp,eax):
+    return (sp+4-eax)&0xffffffff if address==0x62ae30 else None
 
 
 class Engine:
-    def __init__(self,memory,registers,imports,call):
+    def __init__(self,memory,registers,imports,call,*,subroutine=False):
         global engine_count
         import d3d
         self.raster=d3d.raster
@@ -97,6 +106,7 @@ class Engine:
         for address in CRT-self.heap_bindings.keys():
             cpu.hook_add(UC_HOOK_CODE,self.intercept,begin=address,end=address)
         self.return_hooks=set()
+        self.outer_return=None
         self.bindings={}
         for address in native_targets:
             function=getattr(native_library,f"f{address:x}")
@@ -107,20 +117,24 @@ class Engine:
             if status:
                 raise UcError(status)
             self.bindings[address]=binding
-        self.shared_binding=None
-        if shared_active:
+        self.shared_bindings={}
+        if shared_active and not subroutine:
             self.attach_shared()
         if function_timing:
             function_timing.attach(cpu)
         engine_count+=1
 
     def attach_shared(self):
-        binding=Binding(C.addressof(self.memory),self.registers,None,2,0,0,0)
-        hook=C.c_size_t()
-        status=bridge.attach_shared_mixed(self.cpu._uch,C.byref(hook),C.byref(binding))
-        if status:
-            raise UcError(status)
-        self.shared_binding=binding
+        for address in (None,) if shared_entries is None else shared_entries:
+            binding=Binding(C.addressof(self.memory),self.registers,None,2,0,0,0)
+            hook=C.c_size_t()
+            if address is None:
+                status=bridge.attach_shared_mixed(self.cpu._uch,C.byref(hook),C.byref(binding))
+            else:
+                status=bridge.attach_shared_entry(self.cpu._uch,C.byref(hook),address,C.byref(binding))
+            if status:
+                raise UcError(status)
+            self.shared_bindings[address]=binding
         self.cpu.ctl_flush_tb()
 
     def attach_trace(self):
@@ -148,40 +162,51 @@ class Engine:
         cpu.reg_write(UC_X86_REG_EIP,next_pc)
 
     def return_guard(self,cpu,pc,_size,_data):
-        if pc!=self.expected_return:
-            return
-        sp=cpu.reg_read(UC_X86_REG_ESP)
-        if self.valid_sp(sp):
+        if pc==self.expected_return and self.valid_sp(cpu.reg_read(UC_X86_REG_ESP)):
             cpu.emu_stop()
+        elif self.outer_return and pc==self.outer_return.expected_return:
+            if self.outer_return.valid_sp(cpu.reg_read(UC_X86_REG_ESP)):
+                cpu.emu_stop()
 
     def valid_sp(self,sp):
         return sp==self.probe_sp if self.probe_sp is not None else sp>self.entry_sp
 
+    def prepare_return(self,address,sp,eax):
+        self.entry_sp=sp
+        self.probe_sp=probe_return_sp(address,sp,eax)
+        ret=struct.unpack_from("<I",self.memory,sp)[0]
+        self.expected_return=ret
+        self.watch_return(ret)
+        if self.outer_return:
+            outer_pc=self.outer_return.expected_return
+            self.watch_return(outer_pc)
+            if ret<len(self.memory)<=outer_pc:
+                return outer_pc
+        return ret if ret>=len(self.memory) else 0xffffffff
+
+    def watch_return(self,address):
+        if address<len(self.memory) and address not in self.return_hooks:
+            self.cpu.hook_add(UC_HOOK_CODE,self.return_guard,begin=address,end=address)
+            self.cpu.ctl_remove_cache(address,address+1)
+            self.return_hooks.add(address)
+
     def execute(self,address):
         global guest_calls
         guest_calls+=1
+        self.entry_address=address
         self.aborted=False
         if self.trace_state is not None:
             execution_trace.entry(address)
         for binding in self.bindings.values():
             binding.failed=0
-        if self.shared_binding:
-            self.shared_binding.failed=0
+        for binding in self.shared_bindings.values():
+            binding.failed=0
         cpu=self.cpu
         cpu.context_restore(self.initial)
         self.batch.write()
         regs=self.registers
-        self.entry_sp=regs[4]
-        self.probe_sp=(self.entry_sp+4-regs[0])&0xffffffff if address==0x62ae30 else None
-        ret=struct.unpack_from("<I",self.memory,self.entry_sp)[0]
-        self.expected_return=ret
-        until=ret
-        if ret<len(self.memory):
-            if ret not in self.return_hooks:
-                cpu.hook_add(UC_HOOK_CODE,self.return_guard,begin=ret,end=ret)
-                cpu.ctl_remove_cache(ret,ret+1)
-                self.return_hooks.add(ret)
-            until=0xffffffff
+        until=self.prepare_return(address,regs[4],regs[0])
+        ret=self.expected_return
         try:
             cpu.emu_start(address,until)
         except UcError as error:
@@ -194,7 +219,7 @@ class Engine:
         self.batch.read()
         if any(binding.failed for binding in self.heap_bindings.values()):
             raise RuntimeError(f"Native heap call failed at {pc:#x}")
-        if self.shared_binding and self.shared_binding.failed:
+        if any(binding.failed for binding in self.shared_bindings.values()):
             raise RuntimeError(f"Trace candidate {pc:#x} stopped at {regs[9]:#x}")
         if self.aborted or any(binding.failed for binding in self.bindings.values()):
             return 0
@@ -206,12 +231,53 @@ class Engine:
 active=[]
 
 
+@Subroutine
+def shared_subroutine(target,memory,state):
+    if target in requires_eflags or not active or memory!=C.addressof(active[-1].memory):
+        return 0
+    parent=active[-1]
+    saved=parent.registers[:]
+    try:
+        engine=subroutine_idle.pop() if subroutine_idle else Engine(
+            parent.memory,parent.registers,parent.imports,parent.call,subroutine=True)
+        active.append(engine)
+        try:
+            engine.aborted=False
+            for binding in engine.bindings.values():
+                binding.failed=0
+            engine.cpu.context_restore(engine.initial)
+            engine.outer_return=parent
+            until=engine.prepare_return(target,state[33] or state[4],state[0])
+            result=bridge.run_shared_subroutine(
+                engine.cpu._uch,memory,len(parent.memory),target,state,
+                -1 if engine.probe_sp is None else engine.probe_sp,until,parent.expected_return)
+            if result==parent.expected_return and result!=engine.expected_return and not parent.valid_sp(state[4]):
+                return 0
+            if engine.aborted or any(binding.failed for binding in engine.bindings.values()) or any(
+                binding.failed for binding in engine.heap_bindings.values()
+            ):
+                return 0
+            return result
+        finally:
+            if function_timing:
+                function_timing.finish_epoch()
+            engine.outer_return=None
+            active.pop()
+            subroutine_idle.append(engine)
+    except Exception:
+        traceback.print_exc()
+        return 0
+    finally:
+        parent.registers[:]=saved
+
+
 def emulate(a,memory,registers,imports,call):
     global owner
     if owner is not memory:
         if active:
             raise RuntimeError("Guest memory changed in a nested emulator call")
         idle.clear()
+        subroutine_idle.clear()
         owner=memory
     engine=idle.pop() if idle else Engine(memory,registers,imports,call)
     active.append(engine)
@@ -226,10 +292,15 @@ def emulate(a,memory,registers,imports,call):
 def report_native():
     print("profile engine_pool",engine_count,guest_calls)
     if shared_functions:
-        bindings=[engine.shared_binding for engine in (*active,*idle) if engine.shared_binding]
+        bindings=[binding for engine in (*active,*idle) for binding in engine.shared_bindings.values()]
         print("profile trace_candidate",len(shared_functions),sum(b.hits for b in bindings),
               sum(b.skipped for b in bindings),bridge.shared_fallback_count())
+        for address in shared_entries or ():
+            entry_bindings=[engine.shared_bindings[address] for engine in (*active,*idle)
+                            if address in engine.shared_bindings]
+            print("profile LLVM point hits",hex(address),sum(b.hits for b in entry_bindings),
+                  sum(b.skipped for b in entry_bindings))
     for address in native_targets:
-        bindings=[engine.bindings[address] for engine in (*active,*idle)]
+        bindings=[engine.bindings[address] for engine in (*active,*idle,*subroutine_idle)]
         print("profile x87_native",hex(address),sum(b.hits for b in bindings),
               sum(b.skipped for b in bindings))

@@ -17,8 +17,47 @@ import pefile
 HERE = Path(__file__).resolve().parent
 UNSUPPORTED = re.compile(r"call i32 @f([0-9a-f]+)\(")
 SUPPORTED_IMAGE = "038bb1ee8f3554e76ae61452ecec122fb86742bf2a75f9121010f96c693b7737"
+# Verified cdecl byte-copy entry points in SUPPORTED_IMAGE.
+CRT_COPY_ENTRIES = {0x62b510, 0x62e0c0}
 sys.path.insert(0, str(HERE.parent / "perf-register-batch" / "llvm-fp"))
 from lift import lift, Skip
+
+
+ARITHMETIC_FLAGS = ("CF", "PF", "AF", "ZF", "SF", "OF")
+FLAG_ACCESS = tuple(
+    (sum(getattr(x86, f"X86_EFLAGS_{kind}_{flag}", 0) for kind in ("TEST", "PRIOR")),
+     sum(getattr(x86, f"X86_EFLAGS_{kind}_{flag}", 0) for kind in ("MODIFY", "SET", "RESET", "UNDEFINED")))
+    for flag in ARITHMETIC_FLAGS
+)
+
+
+def reads_entry_flags(start, code, switches):
+    """Find arithmetic flag reads before a local definition or a call."""
+    pending = [(start, 0)]
+    seen = set()
+    while pending:
+        pc, defined = pending.pop()
+        if (pc, defined) in seen or pc not in code:
+            continue
+        seen.add((pc, defined))
+        instruction = code[pc]
+        if not instruction.group(x86.X86_GRP_FPU):
+            for index, (reads, writes) in enumerate(FLAG_ACCESS):
+                bit = 1 << index
+                if instruction.eflags & reads and not defined & bit:
+                    return True
+                if instruction.eflags & writes:
+                    defined |= bit
+        if instruction.group(cs.CS_GRP_CALL) or instruction.group(cs.CS_GRP_RET):
+            continue
+        if instruction.group(cs.CS_GRP_JUMP):
+            operand = instruction.operands[0]
+            targets = (operand.imm,) if operand.type == x86.X86_OP_IMM else switches.get(pc, ())
+            pending.extend((target, defined) for target in targets)
+            if instruction.mnemonic == "jmp":
+                continue
+        pending.append((pc + instruction.size, defined))
+    return False
 
 
 def read_trace(path):
@@ -102,18 +141,21 @@ class Graph:
         index = mem.index
         branch = by_end.get(instruction.address)
         remap = None
-        if branch and branch.mnemonic == 'mov':
+        if branch and branch.mnemonic in ('mov','movzx'):
             dest, source = branch.operands
             zero = by_end.get(branch.address)
-            if not (dest.type == x86.X86_OP_REG and source.type == x86.X86_OP_MEM
-                    and dest.size == source.size == 1 and zero and zero.mnemonic == 'xor'
-                    and all(op.type == x86.X86_OP_REG and op.reg == index for op in zero.operands)
-                    and instruction.reg_name(index) in ('eax','ebx','ecx','edx')
-                    and instruction.reg_name(dest.reg) == instruction.reg_name(index)[1] + 'l'
-                    and not source.mem.base and not source.mem.segment and source.mem.scale == 1):
+            low_index=instruction.reg_name(index)
+            zeroed_low=(dest.size==1 and low_index in ('eax','ebx','ecx','edx') and
+                        instruction.reg_name(dest.reg)==low_index[1]+'l' and zero and
+                        zero.mnemonic=='xor' and
+                        all(op.type==x86.X86_OP_REG and op.reg==index for op in zero.operands))
+            zero_extended=branch.mnemonic=='movzx' and dest.size==4 and dest.reg==index
+            if not (dest.type==x86.X86_OP_REG and source.type==x86.X86_OP_MEM and source.size==1 and
+                    (zeroed_low or zero_extended) and bool(source.mem.base)!=bool(source.mem.index) and
+                    not source.mem.segment and source.mem.scale==1):
                 return set()
-            remap, index = source.mem.disp, source.mem.index
-            branch = by_end.get(zero.address)
+            remap, index = source.mem.disp, source.mem.index or source.mem.base
+            branch = by_end.get(zero.address if zeroed_low else branch.address)
         comparison = by_end.get(branch.address) if branch and branch.mnemonic == 'ja' else None
         if not comparison or comparison.mnemonic != 'cmp':
             return set()
@@ -186,19 +228,27 @@ class Graph:
                 for pc in sorted(deferred):
                     targets = self.switch(code[pc], by_end) | self.edges["jump"].get(pc, set())
                     if not targets:
-                        failures.add("indirect-jump-unresolved")
+                        instruction=code[pc]
+                        operand=instruction.operands[0]
+                        if operand.type==x86.X86_OP_MEM and operand.mem.scale==4:
+                            switches[pc]=()
+                        else:
+                            failures.add("indirect-jump-unresolved")
                     elif all(target != start and target in self.entries for target in targets):
                         tails.add(pc)
                         calls.update(targets)
                     elif any(not self.in_text(target) or (target != start and target in self.entries)
                              for target in targets):
-                        failures.add("indirect-jump-cross-function")
-                        calls.update(target for target in targets if self.in_text(target))
+                        local={target for target in targets if target==start or
+                               (self.in_text(target) and target not in self.entries)}
+                        calls.update(target for target in targets-local if self.in_text(target))
+                        switches[pc]=tuple(sorted(local))
+                        pending.extend(switches[pc])
                     else:
                         switches[pc] = tuple(sorted(targets))
                         pending.extend(switches[pc])
                 deferred.clear()
-        if not tails and not any(instruction.mnemonic == 'ret' for instruction in code.values()):
+        if not tails and not switches and not any(instruction.mnemonic == 'ret' for instruction in code.values()):
             failures.add("no-return")
         return code, calls, switches, tails, failures
 
@@ -249,15 +299,22 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("trace", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--entry", type=lambda value: int(value,0), action="append", default=[])
     args = parser.parse_args()
     executed, edges, unresolved = read_trace(args.trace)
     graph = Graph(args.exe, executed, edges)
+    if not all(graph.in_text(address) for address in args.entry):
+        parser.error("--entry must point inside guest text")
+    graph.roots.update(args.entry)
+    graph.entries.update(args.entry)
     functions, rejected, covered = {}, {}, set()
     pending = deque(sorted(graph.roots))
     seen = set()
     rejection_sites = {}
     rejected_mnemonics = Counter()
+    requires_eflags = set()
     switch_sites = set()
+    partial_switch_sites = set()
     tail_sites = set()
     callees, open_indirect = {}, set()
     while pending:
@@ -273,10 +330,23 @@ def main():
     # Finalize the entry set before lowering control flow. A newly discovered
     # callee must be treated as an entry by callers already visited above.
     for start in sorted(seen):
+        if start in CRT_COPY_ENTRIES:
+            functions[start]=(f'define i32 @f{start:x}(ptr %m, ptr %r) {{\n'
+                              '  %next = call i32 @guest_memmove(ptr %m, ptr %r)\n'
+                              '  %ok = icmp ne i32 %next, 0\n'
+                              '  br i1 %ok, label %done, label %fallback\n'
+                              'done:\n  ret i32 %next\n'
+                              'fallback:\n  %slot = getelementptr i32, ptr %r, i32 4\n'
+                              '  %sp = load i32, ptr %slot, align 1\n'
+                              f'  %ret = call i32 @dispatch_continuation(i32 {start}, ptr %m, ptr %r, i32 %sp)\n'
+                              '  ret i32 %ret\n}')
+            callees[start]=set()
+            continue
         code, calls, switches, tails, failures = graph.walk(start)
         if not failures:
             try:
-                functions[start] = lift(start, code, jump_targets=switches, shared_state=True, dispatch_jumps=tails)
+                functions[start] = lift(start, code, jump_targets=switches, shared_state=True,
+                                        dispatch_jumps=tails, full_flags=True)
             except Skip as error:
                 failures.add(str(error))
                 if error.address in code:
@@ -286,6 +356,7 @@ def main():
             else:
                 covered.update(code.keys() & graph.executed)
                 switch_sites.update(switches)
+                partial_switch_sites.update(pc for pc, targets in switches.items() if not targets)
                 tail_sites.update(tails)
                 callees[start] = calls | {
                     target for pc in tails for target in edges["jump"].get(pc, ())
@@ -297,20 +368,31 @@ def main():
                     open_indirect.add(start)
         if failures:
             rejected[hex(start)] = sorted(failures)
+            if reads_entry_flags(start, code, switches):
+                requires_eflags.add(start)
 
     reasons = Counter(reason for failures in rejected.values() for reason in failures)
     closed = closed_functions(functions, callees, open_indirect)
+    # Keep private call sequences that pass flags together on the guest CPU.
+    # CPUState carries the ordinary guest call ABI, whose flags are volatile.
+    dispatchable = functions
+    entry_hooks=sorted((set(args.entry)|edges['entry'].get(0,set())) & functions.keys())
     opcode_histogram = {reason: count for reason, count in reasons.most_common()
                         if reason.startswith(("opcode:", "fp", "flags:", "width:", "segment"))}
     report = {
         "unresolved_indirect_executions": unresolved, "executed_eips": len(executed), "executed_text_eips": len(graph.executed),
         "covered_text_eips": len(covered), "indirect_call_edges": sum(map(len, edges["call"].values())),
         "indirect_jump_edges": sum(map(len, edges["jump"].values())), "lifted_switch_sites": len(switch_sites),
+        "partial_switch_sites": len(partial_switch_sites),
         "lifted_tail_sites": len(tail_sites), "trace_roots": len(graph.roots), "reachable_functions": len(seen), "lifted_functions": len(functions),
         "unlifted_functions": len(rejected), "closed_in_discovered_graph": len(closed),
         "blocker_histogram": dict(reasons.most_common()), "opcode_histogram": opcode_histogram,
         "unsupported_mnemonics": dict(rejected_mnemonics.most_common()),
+        "lifted_entries": [hex(address) for address in sorted(dispatchable)],
         "closed_entries": [hex(address) for address in sorted(closed)],
+        "entry_hooks": [hex(address) for address in entry_hooks],
+        "eflags_abi": True,
+        "flags_live_in_rejections": [hex(address) for address in sorted(requires_eflags)],
         "rejection_sites": rejection_sites, "rejected": rejected,
     }
     output = args.output.resolve()
@@ -325,19 +407,25 @@ def main():
         print("First unsupported instruction per failed lift:")
         for mnemonic, count in rejected_mnemonics.most_common(15):
             print(f"{count:5}  {mnemonic}")
-    if not functions:
-        raise RuntimeError("No functions lifted")
+    if not dispatchable:
+        raise RuntimeError("No functions satisfy the guest call ABI")
     declarations = ["declare i32 @dispatch(i32, ptr, ptr)",
+                    "declare i32 @dispatch_continuation(i32, ptr, ptr, i32)",
+                    "declare i32 @guest_memmove(ptr, ptr)",
+                    "declare i8 @llvm.ctpop.i8(i8)",
+                    "declare double @atan2(double, double)",
+                    "declare double @load_guest_f80(ptr)",
+                    "declare i32 @strings32_flags(ptr, ptr, i32, i32, i32)",
                     "declare i32 @strings32(ptr, ptr, i32, i32, i32)"]
     declarations.extend(f"declare double @llvm.{op}.f64(double)" for op in
                         ("sqrt", "sin", "cos", "roundeven", "floor", "ceil", "trunc"))
 
     def route(match):
         target = int(match[1], 16)
-        return match[0] if target in functions else f"call i32 @dispatch(i32 {target}, "
+        return match[0] if target in dispatchable else f"call i32 @dispatch(i32 {target}, "
 
-    ir = "\n".join(declarations + [UNSUPPORTED.sub(route, body) for body in functions.values()])
-    emit_library(output, ir, sorted(functions), graph)
+    ir = "\n".join(declarations + [UNSUPPORTED.sub(route, body) for body in dispatchable.values()])
+    emit_library(output, ir, sorted(dispatchable), graph)
 
 
 if __name__ == "__main__":

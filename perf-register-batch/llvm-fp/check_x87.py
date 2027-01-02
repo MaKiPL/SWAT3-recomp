@@ -24,6 +24,7 @@ ops = (
     "dcc1ddd8",                   # fadd st(1),st(0); drop st(0)
     "dce1ddd8",                   # fsubr st(1),st(0); drop st(0)
     "dcf9ddd8",                   # fdiv st(1),st(0); drop st(0)
+    "ddd8ddd8d9ec",               # discard operands; fldlg2
 )
 stack, source, output, stop = 0x9000, 0xA000, 0xB000, 0xC000
 starts = [0x1000 + i * 0x100 for i in range(len(ops))]

@@ -63,3 +63,44 @@ with TemporaryDirectory() as directory:
     assert binding.skipped==1 and not binding.failed
 
 print("Four matching ARM64 returns, preserved x87 state, and verified rejection of a busy stack")
+
+# Exercise the reverse crossing with an actual x86 callee, a live ST(0), and
+# callee stack cleanup. The guest return address must remain unexecuted.
+words=(C.c_uint32*34)()
+words[4],words[10],words[11],words[31]=stack,1,0x77f,3
+words[32]=3
+C.c_double.from_buffer(words,48).value=7.0
+callee=Uc(UC_ARCH_X86,UC_MODE_32)
+callee.mem_map_ptr(0,len(guest),7,C.addressof(guest))
+callee.mem_write(stack,struct.pack("<II",stop,5))
+callee.mem_write(stop,bytes.fromhex("0f0b"))  # ud2
+callee.mem_write(entry,bytes.fromhex("8b44240483d000d9e8dec1c20400"))
+bridge.run_shared_subroutine.argtypes=[
+    C.c_void_p,C.c_void_p,C.c_size_t,C.c_uint32,C.POINTER(C.c_uint32),
+    C.c_uint64,C.c_uint32,C.c_uint32,
+]
+bridge.run_shared_subroutine.restype=C.c_uint32
+assert bridge.run_shared_subroutine(callee._uch,guest,len(guest),entry,words,-1,stop,0)==stop
+actual=(words[0],words[4],words[10],words[11],words[31])
+assert actual==(6,stack+8,1,0x77f,3), actual
+assert words[32]&1==0
+assert C.c_double.from_buffer(words,48).value==8.0
+
+# A stack probe relocates its return slot and deliberately lowers ESP.
+words[4]=stack
+callee.mem_write(entry+0x200,bytes.fromhex("5a83ec0852c3"))
+assert bridge.run_shared_subroutine(callee._uch,guest,len(guest),entry+0x200,words,stack-4,stop,0)==stop
+assert words[4]==stack-4
+
+# Terminating for another reason must not become a successful LLVM return.
+words[4]=stack
+callee.mem_write(entry+0x100,bytes.fromhex("0f0b"))
+before=tuple(words)
+assert not bridge.run_shared_subroutine(callee._uch,guest,len(guest),entry+0x100,words,-1,stop,0)
+assert tuple(words)==before
+
+outer=0xdead0000
+callee.mem_write(entry+0x300,bytes.fromhex("83c404680000addec3"))
+assert bridge.run_shared_subroutine(callee._uch,guest,len(guest),entry+0x300,words,-1,stop,outer)==outer
+assert words[4]==stack+4
+print("Unicorn subroutine preserved live x87, passed normal and stack-probe returns, and verified fault and unwind paths")
