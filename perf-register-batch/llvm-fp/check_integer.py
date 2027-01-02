@@ -71,6 +71,12 @@ forms={
     0x1820:bytes.fromhex("6611c8c3"),     # adc ax, cx
     0x1830:bytes.fromhex("18c8c3"),       # sbb al, cl
     0x1840:bytes.fromhex("39c819c0c3"),   # cmp eax, ecx; sbb eax, eax
+    0x1850:bytes.fromhex("d1d8c3"),       # rcr eax, 1
+    0x1860:bytes.fromhex("d1d0c3"),       # rcl eax, 1
+    0x1870:bytes.fromhex("66d1d8c3"),     # rcr ax, 1
+    0x1880:bytes.fromhex("d0d8c3"),       # rcr al, 1
+    0x1890:bytes.fromhex("d1c0c3"),       # rol eax, 1
+    0x18a0:bytes.fromhex("d0c8c3"),       # ror al, 1
 }
 cpu=Uc(UC_ARCH_X86,UC_MODE_32)
 cpu.mem_map(0,0x4000)
@@ -103,4 +109,4 @@ with TemporaryDirectory() as directory:
                     assert function(memory,words)==0x900
                     assert words[0]==cpu.reg_read(UC_X86_REG_EAX)
                     assert (words[32]^cpu.reg_read(UC_X86_REG_EFLAGS))&0x8d5==0
-print("1,000 matching ADC/SBB register and EFLAGS results")
+print("2,200 matching ADC/SBB and rotate register and EFLAGS results")

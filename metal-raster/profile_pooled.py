@@ -433,6 +433,9 @@ if shared_path:
     bridge.bind_shared_subroutine.argtypes = [fallback_x87.Subroutine]
     bridge.bind_shared_subroutine.restype = None
     bridge.bind_shared_subroutine(fallback_x87.shared_subroutine)
+    bridge.bind_shared_host.argtypes = [fallback_x87.HostCall]
+    bridge.bind_shared_host.restype = None
+    bridge.bind_shared_host(fallback_x87.shared_host_call)
     bridge.run_shared_subroutine.argtypes = [
         C.c_void_p, C.c_void_p, C.c_size_t, C.c_uint32, C.POINTER(C.c_uint32),
         C.c_uint64, C.c_uint32, C.c_uint32,

@@ -21,6 +21,9 @@ static NativeRoutine const *shared_table;
 static uint32_t shared_base, shared_size;
 static uint64_t shared_fallbacks;
 static GuestFallback shared_subroutine;
+typedef int (*HostCall)(uint32_t, void *, CPUState *, uint32_t *);
+static HostCall shared_host;
+void bind_shared_host(HostCall function) { shared_host=function; }
 typedef int (*NativeCRT)(uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t *);
 typedef int (*NativeWin32)(uint32_t, void *, uint32_t, uint32_t *, uint32_t *);
 typedef void (*NativeRaster)(uint32_t, void *, uint32_t, uint32_t);
@@ -57,6 +60,10 @@ uint32_t resume_shared_guest(uint32_t target, void *memory, CPUState *state) {
             return next;
         }
     }
+    uint32_t next;
+    if (!state->return_slot && shared_host &&
+        (target<0x401000 || target>=0x65d000) && shared_host(target,memory,state,&next))
+        return next;
     ++shared_fallbacks;
     return shared_subroutine ? shared_subroutine(target,memory,state) : 0;
 }

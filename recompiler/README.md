@@ -60,6 +60,7 @@ suspended Unicorn caller unwinds the native frames. A fault or incompatible
 return reports the guest target in `CPUState`. A switch case that falls back
 to Unicorn keeps the native function's original guest return slot. Recognized
 CRT, Win32 and raster calls can use the existing native shims directly.
+Known imports with Python shims go straight to the host dispatcher.
 
 Use the two launcher modes to compare the regular runtime with the candidate:
 

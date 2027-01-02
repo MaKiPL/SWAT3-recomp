@@ -83,6 +83,28 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None,shared_state=Fal
         x=val(f'trunc i32 {flags} to i16')
         put(f'store i16 {x}, ptr {loc(args[0])}, align 1')
         return
+    if m=='fxam' and shared_state:
+        empty=val(f'icmp eq i32 {n}, 0')
+        put(f'br i1 {empty}, label %exam_empty_{tag}, label %exam_value_{tag}')
+        put(f'exam_empty_{tag}:')
+        store(status,op('or',op('and',load(status),~0x4700),0x4100))
+        put(f'br label %exam_done_{tag}')
+        put(f'exam_value_{tag}:')
+        value=get(slot(op('sub',n,1)))
+        bits=val(f'bitcast double {value} to i64')
+        sign=val(f'trunc i64 {val(f"lshr i64 {bits}, 63")} to i32')
+        magnitude=val(f'and i64 {bits}, 9223372036854775807')
+        zero=val(f'icmp eq i64 {magnitude}, 0')
+        infinity=val(f'icmp eq i64 {magnitude}, 9218868437227405312')
+        nan=val(f'icmp ugt i64 {magnitude}, 9218868437227405312')
+        classification=val(f'select i1 {zero}, i32 16384, i32 1024')
+        classification=val(f'select i1 {infinity}, i32 1280, i32 {classification}')
+        classification=val(f'select i1 {nan}, i32 256, i32 {classification}')
+        flags=op('or',classification,op('shl',sign,9))
+        store(status,op('or',op('and',load(status),~0x4700),flags))
+        put(f'br label %exam_done_{tag}')
+        put(f'exam_done_{tag}:')
+        return
     top=st(0)
     a=get(top)
     if m in ('fcom','fcomp','fcompp'):
@@ -146,6 +168,36 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None,shared_state=Fal
         numerator=get(destination)
         save(destination,val(f'call double @atan2(double {numerator}, double {a})'))
         set_depth(op('sub',n,1))
+        return
+    elif m=='fyl2x' and shared_state:
+        destination=st(1)
+        logarithm=val(f'call double @log2(double {a})')
+        save(destination,val(f'fmul double {get(destination)}, {logarithm}'))
+        set_depth(op('sub',n,1))
+        return
+    elif m=='fscale' and shared_state:
+        exponent=get(st(1))
+        save(top,val(f'call double @guest_fp_scale(double {a}, double {exponent})'))
+    elif m=='fprem' and shared_state:
+        divisor=get(st(1))
+        save(top,val(f'call double @guest_fp_remainder(double {a}, double {divisor}, ptr {status})'))
+    elif m=='fptan' and shared_state:
+        upper=val(f'fcmp olt double {a}, 0x43E0000000000000')
+        lower=val(f'fcmp ogt double {a}, 0xC3E0000000000000')
+        within=val(f'and i1 {upper}, {lower}')
+        put(f'br i1 {within}, label %tan_{tag}, label %tan_range_{tag}')
+        put(f'tan_range_{tag}:')
+        store(status,op('or',load(status),1024))
+        put(f'br label %tan_done_{tag}')
+        put(f'tan_{tag}:')
+        if known_depth is None:
+            guard(val(f'icmp ult i32 {n}, 8'),'tan-push')
+        save(top,val(f'call double @tan(double {a})'))
+        save(slot(n),'1.0')
+        set_depth(op('add',n,1))
+        store(status,op('and',load(status),-1025))
+        put(f'br label %tan_done_{tag}')
+        put(f'tan_done_{tag}:')
         return
     elif m=='fsqrt':
         guard(val(f'fcmp oge double {a}, 0.0'),'sqrt')

@@ -60,6 +60,7 @@ if PORTABLE:
     bind_unicorn(bridge)
 bridge.attach_mixed.argtypes=[C.c_void_p,C.POINTER(C.c_size_t),C.c_uint64,C.POINTER(Binding)]
 Subroutine=C.CFUNCTYPE(C.c_uint32,C.c_uint32,C.c_void_p,C.POINTER(C.c_uint32))
+HostCall=C.CFUNCTYPE(C.c_int,C.c_uint32,C.c_void_p,C.POINTER(C.c_uint32),C.POINTER(C.c_uint32))
 
 
 def probe_return_sp(address,sp,eax):
@@ -236,6 +237,30 @@ class Engine:
 
 
 active=[]
+
+
+@HostCall
+def shared_host_call(target,memory,state,next_pc):
+    if not active:
+        return 0
+    parent=active[-1]
+    if target not in parent.imports or memory!=C.addressof(parent.memory):
+        return 0
+    saved=parent.registers[:]
+    try:
+        registers=parent.registers
+        C.memmove(registers,state,32)
+        registers[9]=0
+        next_pc[0]=parent.call(target) or 0
+        C.memmove(state,registers,32)
+        state[9]=registers[9]
+    except Exception:
+        traceback.print_exc()
+        state[9]=target
+        next_pc[0]=0
+    finally:
+        parent.registers[:]=saved
+    return 1
 
 
 @Subroutine

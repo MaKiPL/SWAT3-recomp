@@ -260,6 +260,12 @@ class Graph:
                         operand=instruction.operands[0]
                         if operand.type==x86.X86_OP_MEM and operand.mem.scale==4:
                             switches[pc]=()
+                        elif (operand.type==x86.X86_OP_MEM and operand.mem.base and
+                              not operand.mem.index and
+                              not any(x86.X86_REG_ESP in item.regs_access()[1]
+                                      for item in code.values()
+                                      if not item.group(cs.CS_GRP_RET))):
+                            tails.add(pc)
                         else:
                             failures.add("indirect-jump-unresolved")
                     elif all(target != start and target in self.entries for target in targets):
@@ -454,6 +460,10 @@ def main():
                     "declare i32 @guest_memmove(ptr, ptr)",
                     "declare i8 @llvm.ctpop.i8(i8)",
                     "declare double @atan2(double, double)",
+                    "declare double @log2(double)",
+                    "declare double @tan(double)",
+                    "declare double @guest_fp_scale(double, double)",
+                    "declare double @guest_fp_remainder(double, double, ptr)",
                     "declare double @load_guest_f80(ptr)",
                     "declare i32 @strings32_flags(ptr, ptr, i32, i32, i32)",
                     "declare i32 @strings32(ptr, ptr, i32, i32, i32)"]

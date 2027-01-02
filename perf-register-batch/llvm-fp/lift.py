@@ -403,7 +403,64 @@ def lift(start,code,known_depths=None,jump_targets=None,tail_jump=None,shared_st
                 changed=write_flags(result,bits,carry,overflow,'false',old)
                 zero=val(f'icmp eq i32 {count}, 0')
                 store(eflags,val(f'select i1 {zero}, i32 {old}, i32 {changed}'))
+        elif full_flags and m in ('rcr','rcl','ror','rol'):
+            bits=args[0].size*8
+            through_carry=m in ('rcr','rcl')
+            width=bits+int(through_carry)
+            old=load(eflags)
+            value=val(f'zext i32 {read(args[0])} to i64')
+            word=value
+            if through_carry:
+                carry=op('and',old,1)
+                carry64=val(f'zext i32 {carry} to i64')
+                word=val(f'or i64 {value}, {val(f"shl i64 {carry64}, {bits}")}')
+            count=op('and',read(args[1]),31)
+            if bits<32:
+                count=op('urem',count,width)
+            amount=val(f'zext i32 {count} to i64')
+            inverse=val(f'sub i64 {width}, {amount}')
+            right=m in ('rcr','ror')
+            primary,secondary=('lshr','shl') if right else ('shl','lshr')
+            first=val(f'{primary} i64 {word}, {amount}')
+            second=val(f'{secondary} i64 {word}, {inverse}')
+            rotated=val(f'or i64 {first}, {second}')
+            result=val(f'trunc i64 {rotated} to i32')
+            carry_bit=bits if through_carry else bits-1 if right else 0
+            carry_word=val(f'lshr i64 {rotated}, {carry_bit}') if carry_bit else rotated
+            new_carry=op('and',val(f'trunc i64 {carry_word} to i32'),1)
+            high=bit(result,1<<(bits-1))
+            next_bit=bit(result,1<<(bits-2)) if right else bit(new_carry,1)
+            overflow=val(f'xor i1 {high}, {next_bit}')
+            new_flags=op('or',op('and',old,~0x801),
+                         op('or',new_carry,pack_flag(overflow,0x800)))
+            unchanged=val(f'icmp eq i32 {count}, 0')
+            store(eflags,val(f'select i1 {unchanged}, i32 {old}, i32 {new_flags}'))
+            write(args[0],result)
+        elif full_flags and m in ('lock inc','lock dec') and args[0].type==MEM:
+            memory=args[0].mem
+            width=args[0].size
+            if memory.base or memory.index or memory.segment or memory.disp%width:
+                raise reject('atomic-alignment')
+            bits=width*8
+            operation='add' if m=='lock inc' else 'sub'
+            previous=val(f'atomicrmw {operation} ptr {loc(args[0])}, i{bits} 1 seq_cst, align {width}')
+            left=val(f'zext i{bits} {previous} to i32') if bits<32 else previous
+            result=op(operation,left,1)
+            overflow=bit(op('xor',left,result),1<<(bits-1))
+            aux=bit(op('xor',op('xor',left,1),result),16)
+            store(eflags,write_flags(result,bits,'false',overflow,aux,load(eflags),1))
         elif m=='lea':write(args[0],address(args[1].mem))
+        elif full_flags and m=='xlatb':
+            if any(prefix in i.prefix for prefix in (0x26,0x2e,0x36,0x3e,0x65)):
+                raise reject('string-segment')
+            al=val(f'load i8, ptr {regs["eax"]}, align 1')
+            index=val(f'zext i8 {al} to i32')
+            base=load(regs['ebx'])
+            if 0x64 in i.prefix:
+                fs=val('getelementptr i32, ptr %r, i32 8')
+                base=op('add',base,load(fs))
+            byte=val(f'load i8, ptr {ptr(op("add",base,index))}, align 1')
+            put(f'store i8 {byte}, ptr {regs["eax"]}, align 1')
         elif m in ('div','idiv') and len(args)==1 and args[0].size==4:
             signed=m=='idiv'
             low=val(f'zext i32 {load(regs["eax"])} to i64')

@@ -6,6 +6,25 @@ typedef unsigned char B;
 static U read32(B *p){U a; memcpy(&a,p,4); return a;}
 static void write32(B *p,U x){memcpy(p,&x,4);}
 static U fail(U *r,U code){r[9]=code;return 0;}
+__attribute__((visibility("hidden"))) double guest_fp_scale(double value,double power){
+    if(isnan(power))return power;
+    // These limits already force overflow or underflow for finite binary64.
+    int scale=power>4096 ? 4096 : power< -4096 ? -4096 : (int)power;
+    return scalbn(value,scale);
+}
+__attribute__((visibility("hidden"))) double guest_fp_remainder(double value,double divisor,U *status){
+    int quotient=0;
+    double nearest=remquo(value,divisor,&quotient);
+    if(isfinite(nearest)){
+        unsigned bits=(unsigned)(!!signbit(value)==!!signbit(divisor) ? quotient : -quotient);
+        if(nearest!=0 && !!signbit(nearest)!=!!signbit(value))
+            --bits;
+        *status=(*status&~0x4700u)|((bits&4)<<6)|((bits&1)<<9)|((bits&2)<<13);
+    }else{
+        *status=(*status&~0x400u)|1;
+    }
+    return fmod(value,divisor);
+}
 __attribute__((visibility("hidden"))) double load_guest_f80(const B *bytes){
     uint64_t mantissa;
     uint16_t sign_exponent;
