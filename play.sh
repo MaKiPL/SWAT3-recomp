@@ -2,6 +2,30 @@
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ "$(uname -s)" = Linux ]; then
+    python_bin=${SWAT3_PYTHON:-}
+    if [ -z "$python_bin" ]; then
+        python_bin=$(command -v python3.12 || command -v python3.13 || command -v python3.14 || command -v python3 || true)
+    fi
+    if [ -z "$python_bin" ]; then
+        as_admin() {
+            if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
+        }
+        if command -v apt-get >/dev/null 2>&1; then
+            as_admin apt-get update
+            as_admin apt-get install python3 python3-venv
+        elif command -v dnf >/dev/null 2>&1; then
+            as_admin dnf install python3
+        elif command -v pacman >/dev/null 2>&1; then
+            as_admin pacman -S --needed python
+        else
+            echo "Install native Python 3.12 or newer for this Linux distribution." >&2
+            exit 1
+        fi
+        python_bin=$(command -v python3)
+    fi
+    exec "$python_bin" "$here/play.py" "$@"
+fi
 case "${1:-}" in
     -h|--help)
         echo 'Usage: sh play.sh [GOG_GAME_DIR] [--release|--benchmark|baseline]'
@@ -44,7 +68,8 @@ if [ ! -x "$python_bin" ] || [ ! -s "$here/.release-build" ] ||
    [ "$(shasum -a 256 < "$exe")" != "$(cat "$here/.release-build")" ] ||
    [ ! -f "$here/menu/start.dylib" ] || [ ! -f "$here/menu/extra.dylib" ] ||
    [ ! -f "$here/menu/display.dylib" ] ||
-   [ "$here/menu/display.m" -nt "$here/menu/display.dylib" ] || [ ! -f "$here/menu/raster.dylib" ] ||
+   [ "$here/menu/display.m" -nt "$here/menu/display.dylib" ] ||
+   [ "$here/menu/keyed_copy.h" -nt "$here/menu/display.dylib" ] || [ ! -f "$here/menu/raster.dylib" ] ||
    [ ! -f "$here/metal-textures/raster-metal-exact.dylib" ] ||
    [ ! -f "$here/metal-raster/native_crt_format.dylib" ] ||
    [ ! -f "$here/metal-raster/fast_win32.dylib" ] ||

@@ -20,7 +20,12 @@ class FastCall(C.Structure):
     ]
 
 
-lib=C.CDLL(str(Path(__file__).with_suffix(".dylib")))
+from native import PORTABLE, runtime_library
+
+lib=C.CDLL(str(Path(__file__).with_name(runtime_library("fast_win32"))))
+if PORTABLE:
+    from unicorn_api import bind_unicorn
+    bind_unicorn(lib)
 lib.attach_fast_call.argtypes=[C.c_void_p,C.POINTER(C.c_size_t),C.c_uint64,C.POINTER(FastCall)]
 lib.register_fast_call.argtypes=[C.c_uint64,C.POINTER(FastCall)]
 lib.register_fast_call.restype=C.c_int

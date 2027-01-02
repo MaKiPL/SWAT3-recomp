@@ -3,7 +3,12 @@ import ctypes as C
 from pathlib import Path
 from unicorn import UcError
 
-lib=C.CDLL(str(Path(__file__).with_suffix(".dylib")))
+from native import PORTABLE, runtime_library
+
+lib=C.CDLL(str(Path(__file__).with_name(runtime_library("arena_native"))))
+if PORTABLE:
+    from unicorn_api import bind_unicorn
+    bind_unicorn(lib)
 lib.arena_create.argtypes=[C.c_void_p,C.c_uint32,C.c_uint32]
 lib.arena_create.restype=C.c_void_p
 lib.arena_destroy.argtypes=[C.c_void_p]

@@ -1,9 +1,17 @@
 import atexit
+import os
 import ctypes as C,time
 import dd
 from pathlib import Path
 from collections import deque
-lib=C.CDLL(str(Path('display.dylib').resolve()))
+from native import PORTABLE, runtime_library
+lib=C.CDLL(str(Path(runtime_library('display')).resolve()))
+if PORTABLE:
+    lib.load_display_font.argtypes = [C.c_char_p, C.c_long]
+    atexit.register(lib.shutdown_display)
+    font_data = Path(os.environ["SWAT3_FONT"]).read_bytes()
+    if lib.load_display_font(font_data, len(font_data)):
+        raise RuntimeError("Cannot load SWAT3_FONT")
 lib.frame.argtypes=[C.c_void_p,C.c_int,C.c_int]
 lib.set_relative_mouse.argtypes=[C.c_int,C.c_int,C.c_int]
 lib.set_relative_mouse.restype=C.c_int
@@ -45,7 +53,7 @@ def present(memory,surface):
     w,h,p,c=surface
     if not c&512:return
     result=lib.frame(C.addressof(memory)+p,w,h)
-    if result<0:raise RuntimeError('Metal unavailable')
+    if result<0:raise RuntimeError('Cannot present the game frame')
     if not result:
         # Keep processing focus and input while Metal has no drawable.
         pump()
@@ -97,6 +105,11 @@ def pump():
         if not result:break
         msg,w,l=out
         if os.getenv("SWAT_ISOLATE") and mission_frames<155:continue
+        if PORTABLE and msg == 8:
+            events.extend((257, key, C.c_int(0xc0000001).value) for key in sorted(held))
+            held.clear()
+            buttons = 0
+            continue
         if msg==256:held.add(w)
         if msg==257:held.discard(w)
         if msg>=512:
@@ -158,7 +171,6 @@ def scripted_input(frame):
         buttons=int(m==513)
         events.append((m,buttons,x|(y<<16)))
         print('test input',frame,m,x,y)
-import os
 script={}
 for item in os.getenv('SWAT_TEST_EVENTS','').split():
     f,m,px,py=map(int,item.split(','))

@@ -1,6 +1,9 @@
-import resource
-resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-import ctypes as C,sys,struct,pefile,hashlib,sqlite3,traceback
+import sys
+if sys.platform != 'win32':
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+from native import PORTABLE, runtime_library
+import ctypes as C,struct,pefile,hashlib,sqlite3,traceback
 from mmap import mmap, ACCESS_WRITE
 from pathlib import Path
 game=Path(sys.argv[1])
@@ -10,8 +13,8 @@ assert hashlib.sha256(raw).hexdigest()=='038bb1ee8f3554e76ae61452ecec122fb86742b
 p=pefile.PE(data=raw)
 db=sqlite3.connect('file:../recompiler/recompiler.db?mode=ro',uri=True)
 names={a:(name,reason) for a,name,reason in db.execute('select va,name,reason from functions')}
-lib=C.CDLL(str(Path('start.dylib').resolve()))
-extra=C.CDLL(str(Path('extra.dylib').resolve()))
+lib=C.CDLL(str(Path(runtime_library('start')).resolve()))
+extra=C.CDLL(str(Path(runtime_library('extra')).resolve()))
 # Back guest pages on demand. The full address range remains contiguous for the
 # native code and Unicorn, including the initially zeroed heap and surfaces.
 B=mmap(-1,384<<20,access=ACCESS_WRITE)
@@ -410,7 +413,8 @@ def run(a):
         print('PROFILE',hex(ret))
         import configparser
         config=configparser.ConfigParser(interpolation=None,strict=False)
-        config.read(game/'Swat.ini',encoding='cp1252')
+        ini=vfs.resolve(game,b'Swat.ini')
+        if ini:config.read(ini,encoding='cp1252')
         section=string(arg(1)).decode('cp1252')
         match=next((x for x in config.sections() if x.lower()==section.lower()),section)
         val=config.get(match,string(arg(2)).decode('cp1252'),fallback=string(arg(3)).decode('cp1252')).encode('cp1252')[:arg(5)-1]
@@ -564,7 +568,7 @@ def run(a):
     if name=='GetLastError':return back(183 if '--duplicate' in sys.argv else err)
     if name=='FindWindowA':return back(0,2)
     if name=='DialogBoxParamA':
-        import dialog,json,subprocess
+        import dialog,getpass,json,subprocess
         data=dialog.resource(p,arg(2))
         print('RT_DIALOG',arg(2),data['title'],len(data['controls']))
         def send(msg,wp):
@@ -597,12 +601,23 @@ def run(a):
                             send(0x111,1)
                         if not ended:fields.clear()
                         continue
-                    result=subprocess.run(['./local'],stdout=subprocess.PIPE)
-                    if result.returncode:
+                    try:
+                        if PORTABLE:
+                            import warnings
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("error", getpass.GetPassWarning)
+                                value = getpass.getpass("SWAT 3 CD key (five groups separated by hyphens): ")
+                            data = json.dumps(value.strip().split("-"))
+                        else:
+                            result = subprocess.run(['./local'], stdout=subprocess.PIPE)
+                            if result.returncode:
+                                send(0x111,2)
+                                break
+                            data = result.stdout
+                        parts = segments(data)
+                    except (EOFError, KeyboardInterrupt, getpass.GetPassWarning):
                         send(0x111,2)
                         break
-                    try:
-                        parts = segments(result.stdout)
                     except (ValueError,UnicodeError):
                         print('Enter five groups of four letters or digits.',flush=True)
                         continue

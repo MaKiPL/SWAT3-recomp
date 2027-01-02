@@ -1,9 +1,9 @@
 #include <stdint.h>
 #include <math.h>
 #include <stdio.h>
-#include <mach/mach_time.h>
+#include "../../menu/host_clock.h"
 #include <string.h>
-#include <unicorn/unicorn.h>
+#include "../../menu/unicorn_api.h"
 #include "../../recompiler/cpu_state.h"
 
 typedef uint32_t (*NativeRoutine)(uint8_t *,uint32_t *);
@@ -246,12 +246,12 @@ static void mixed_call(uc_engine *cpu,uint64_t address,uint32_t size,void *user)
         state[28]=status&(shared ? 0xc7ff : 0x4700);
     }
     int measured=profile_enabled;
-    uint64_t started=measured ? mach_absolute_time() : 0;
+    uint64_t started=measured ? host_ticks() : 0;
     uint64_t nested=accounted_ticks;
     if (shared) ++mixed->hits;
     uint32_t next=routine(mixed->guest,state);
     if (measured) {
-        uint64_t elapsed=mach_absolute_time()-started;
+        uint64_t elapsed=host_ticks()-started;
         uint64_t exclusive=elapsed-(accounted_ticks-nested);
         accounted_ticks+=exclusive;
         record_mixed(address,exclusive);

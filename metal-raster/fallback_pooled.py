@@ -50,7 +50,14 @@ class Binding(C.Structure):
     ]
 
 
-bridge=C.CDLL(str(Path(__file__).with_name("mixed_bridge.dylib")))
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[1] / "menu"))
+from native import PORTABLE, runtime_library
+
+bridge=C.CDLL(str(Path(__file__).with_name(runtime_library("mixed_bridge"))))
+if PORTABLE:
+    from unicorn_api import bind_unicorn
+    bind_unicorn(bridge)
 bridge.attach_mixed.argtypes=[C.c_void_p,C.POINTER(C.c_size_t),C.c_uint64,C.POINTER(Binding)]
 Subroutine=C.CFUNCTYPE(C.c_uint32,C.c_uint32,C.c_void_p,C.POINTER(C.c_uint32))
 

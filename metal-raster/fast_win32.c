@@ -1,7 +1,8 @@
 #include <stdint.h>
 #include <string.h>
+#include "../menu/host_clock.h"
 #include <time.h>
-#include <unicorn/unicorn.h>
+#include "../menu/unicorn_api.h"
 
 typedef uint32_t (*LookupTLS)(uint32_t);
 typedef struct {
@@ -48,6 +49,9 @@ enum { GET_LAST_ERROR, SET_LAST_ERROR, TLS_GET_VALUE, GET_PTD, STRTOK,
        SET_RECT, INTERSECT_RECT, NOOP_ONE, NOOP_D3D, TICK_COUNT };
 
 uint32_t fast_tick_count(void) {
+#ifdef _WIN32
+    return (uint32_t)(uint64_t)(host_seconds(host_ticks()) * 1000) & 0x7fffffffu;
+#else
     struct timespec now = {0};
 #ifdef __APPLE__
     // Python's macOS monotonic clock uses mach_absolute_time, which stops in sleep.
@@ -57,6 +61,7 @@ uint32_t fast_tick_count(void) {
 #endif
     uint64_t milliseconds = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
     return (uint32_t)milliseconds & 0x7fffffffu;
+#endif
 }
 
 static int span(const FastCall *call,uint32_t address,uint32_t size) {

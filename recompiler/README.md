@@ -80,3 +80,17 @@ of pooled Unicorn calls during frames 5–150 and the per-frame average.
 The interactive launcher uses the local point-hook build installed by
 `sh setup.sh /path/to/SWAT3 --llvm-only /path/to/mission-n.tsv`.
 `--release` selects the release runtime for interactive play.
+
+
+### Default Windows and Linux LLVM build
+
+`play.py` builds the current candidate from `current-llvm.json` and the local GOG executable. The recipe contains the roots and indirect targets required to reproduce the LLVM IR, including entry hooks. Execution samples and coverage counters stay in local trace files.
+
+To refresh the recipe from a confirmed candidate trace, run:
+
+```sh
+.venv/bin/python recompiler/trace_lift.py /path/to/swat.exe /path/to/mission-n.tsv \
+  /path/to/current.dylib --entry 0x557a20 --write-recipe recompiler/current-llvm.json
+```
+
+Pass the recipe in place of the trace with `--recipe` to build it directly. Compare the lifted and closed entries and the entry hooks before replacing the default recipe.

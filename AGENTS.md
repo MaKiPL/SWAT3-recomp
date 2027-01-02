@@ -1,17 +1,17 @@
 # SWAT3-recomp agent guide
 
-Work in this checkout. Default play uses the release runtime. Keep experimental
-LLVM activation behind the benchmark mode, preserve the current 720p config,
-and keep new recompiler code portable where practical. The current launcher
-and Metal benchmark are macOS-specific. Use the existing game installation
-and key configuration. Keep game binaries, key files, generated libraries,
-and large traces outside version control.
+Work in this checkout. Default play uses the current LLVM candidate. The SDL
+launcher can rebuild it from the versioned recipe without a local capture.
+Preserve the current 720p config and the existing game installation and key
+configuration. Use the Metal launcher on macOS and the SDL launcher on
+Windows x64 and Linux x64/arm64. Keep game binaries, key files, generated
+libraries, and large traces outside version control.
 
 ## Major files
 
 | Area | Files | Where to start |
 | --- | --- | --- |
-| Launch and setup | [play.sh](play.sh), [setup.sh](setup.sh), [benchmark-mission.sh](benchmark-mission.sh) | Select runtime, build dependencies and run the scripted Mission N workload. |
+| Launch and setup | [play.sh](play.sh), [play.cmd](play.cmd), [play.py](play.py), [setup.sh](setup.sh), [benchmark-mission.sh](benchmark-mission.sh) | Select runtime, build dependencies and run the scripted Mission N workload. |
 | Benchmark and profiling | [profile_pooled.py](metal-raster/profile_pooled.py), [profile_runtime.py](profile_runtime.py), [function_time.py](perf-register-batch/function_time.py), [POMIARY.md](POMIARY.md) | Start with the pooled profile for the current launcher. See POMIARY for measured runs and scenario differences. |
 | Guest execution | [fallback_pooled.py](metal-raster/fallback_pooled.py), [mixed_bridge.c](perf-register-batch/llvm-fp/mixed_bridge.c), [run.py](menu/run.py) | Unicorn engine reuse, guest/host transitions, release hooks, experimental block hook and x87 handoff. |
 | Trace collection | [execution_trace.c](recompiler/execution_trace.c), [execution_trace.py](recompiler/execution_trace.py) | Record unique EIPs and indirect call/jump edges. Start gameplay-only by default and reuse a completed capture for repeated builds. |
@@ -26,7 +26,7 @@ sh play.sh /path/to/SWAT3 --benchmark
 sh play.sh /path/to/SWAT3 --benchmark-llvm /absolute/path/mission-n.dylib
 ```
 
-The candidate requires its adjacent JSON report. See the
+On Windows and Linux use `play.py` with the same benchmark flags and a native `.dll` or `.so`. The candidate requires its adjacent JSON report. See the
 [recompiler README](recompiler/README.md) for recording and building it.
 `play.sh ... baseline` selects a separate reference runtime. For comparison
 with 19.13 FPS use regular `--benchmark`.
@@ -64,5 +64,5 @@ execution, register/x87 handoff and host shim time. Keep changes generic and
 trace-driven. Leave `recompiler/functions.json` and
 `perf-register-batch/llvm-fp/release-targets.txt` alone for coverage work.
 Prefer moving hot call subtrees across the boundary together, and require
-repeatable gameplay correctness and frame-time improvements before enabling a
-candidate by default. Stable 60 FPS gives each frame about 16.7 ms.
+repeatable gameplay correctness and frame-time improvements when replacing the
+current candidate. Stable 60 FPS gives each frame about 16.7 ms.

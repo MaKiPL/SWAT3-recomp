@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <string.h>
-#include <unicorn/unicorn.h>
+#include "../menu/unicorn_api.h"
 
 enum { COMPARE_ENTRY = 0x6389e0, COPY_ENTRY = 0x62b850,
        LOCALE_SLOT = 0x741eb0, RETURN_STUB = 0x90140,

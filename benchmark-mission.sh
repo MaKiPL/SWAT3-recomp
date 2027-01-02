@@ -54,5 +54,6 @@ fi
 export SWAT_ISOLATE=1
 unset SWAT_CAPTURE SWAT_PROBE SWAT_SLOW_D3D
 # Mission N: Saint Dimitri Holy Trinity Church, selected on the Metro map.
-export SWAT_TEST_EVENTS='16,512,400,360 20,513,400,360 24,514,400,360 42,512,349,201 45,513,349,201 50,514,349,201 70,512,526,163 74,513,526,163 78,514,526,163 96,512,116,225 100,513,116,225 104,514,116,225 118,512,400,544 122,513,400,544 126,514,400,544'
+SWAT_TEST_EVENTS=$(cat "$here/menu/mission-n-input.txt")
+export SWAT_TEST_EVENTS
 exec perl -e 'alarm shift @ARGV; exec @ARGV' "$timeout" "$python_bin" -Bu "$profile" "$baseline" "$game" --local

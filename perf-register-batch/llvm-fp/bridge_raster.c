@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <string.h>
-#include <mach/mach_time.h>
+#include "../../menu/host_clock.h"
 
 typedef uint32_t U;
 typedef U (*HostDispatch)(U);
@@ -35,9 +35,9 @@ unsigned dispatch_profile(DispatchStat *out,unsigned capacity) {
 
 static U invoke_host(U target) {
     if (!measure) return host(target);
-    uint64_t before=mach_absolute_time(), nested=tracked_ticks;
+    uint64_t before=host_ticks(), nested=tracked_ticks;
     U result=host(target);
-    uint64_t elapsed=mach_absolute_time()-before;
+    uint64_t elapsed=host_ticks()-before;
     uint64_t exclusive=elapsed-(tracked_ticks-nested);
     tracked_ticks+=exclusive;
     unsigned slot=(target*2654435761u)>>(32-12);

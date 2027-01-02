@@ -83,4 +83,7 @@ for va in [0x409c30,0x557a20,0x5b93a0,0x4039c0,0x630457]:
     if not ir:print(hex(va),r);continue
     out.append(re.sub(r'call i32 @f([0-9a-f]+)\(',lambda g:f'call i32 @dispatch(i32 {int(g[1],16)}, ',ir))
 Path('extra.ll').write_text('\n'.join(out))
-subprocess.run(['clang','-Wno-override-module','-arch','arm64','-O0','-dynamiclib','extra.ll','runtime.c','bridge.c','-o','extra.dylib'],check=True)
+from native import PORTABLE, build_shared, runtime_library
+build_shared(runtime_library("extra"), ["extra.ll", "runtime.c", "bridge.c"],
+             args=["-O0"] if PORTABLE else ["-arch", "arm64", "-O0"],
+             exports=["bind_start", "bind_native_lookup", *re.findall(r"define i32 @(f[0-9a-f]+)\(", Path("extra.ll").read_text())])

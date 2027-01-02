@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-import fallback_pooled as fallback_x87
 from pathlib import Path
 import sys
 from time import perf_counter_ns, thread_time_ns
@@ -14,6 +13,8 @@ sys.path.insert(0, str(baseline))
 sys.argv = [str(baseline / "run.py"), *sys.argv[2:]]
 
 import ctypes as C
+from native import PORTABLE, runtime_library
+import fallback_pooled as fallback_x87
 import screen
 import d3d
 if os.getenv("SWAT_INTERACTIVE_QOS")=="1":
@@ -66,44 +67,46 @@ if os.getenv("SWAT_GUEST_TIMING")=="1":
     fallback_x87.bridge.bind_mixed_timing(C.cast(function_timing.finish_epoch,C.c_void_p))
 
 texture_compat=os.getenv("SWAT_TEXTURE_COMPAT")=="1"
-tile_size=int(os.getenv("SWAT_TILE_SIZE","8" if texture_compat else "0"))
-raster_location=location.parent/"metal-textures" if texture_compat else (
-    location.parent/"metal-tuned" if tile_size else location
-)
-raster_name = "raster-metal-exact.dylib" if tile_size or os.getenv("SWAT_RASTER_EXACT")=="1" else "raster-metal.dylib"
-d3d.raster = C.CDLL(str(raster_location / raster_name))
-if tile_size:
-    d3d.raster.set_tile_size.argtypes=[C.c_uint]
-    d3d.raster.set_tile_size.restype=C.c_int
-    if d3d.raster.set_tile_size(tile_size):
-        raise ValueError(f"Unsupported Metal tile size {tile_size}")
-d3d.raster.triangles.restype = None
+if not PORTABLE:
+    tile_size=int(os.getenv("SWAT_TILE_SIZE","8" if texture_compat else "0"))
+    raster_location=location.parent/"metal-textures" if texture_compat else (
+        location.parent/"metal-tuned" if tile_size else location
+    )
+    raster_name = "raster-metal-exact.dylib" if tile_size or os.getenv("SWAT_RASTER_EXACT")=="1" else "raster-metal.dylib"
+    d3d.raster = C.CDLL(str(raster_location / raster_name))
+    if tile_size:
+        d3d.raster.set_tile_size.argtypes=[C.c_uint]
+        d3d.raster.set_tile_size.restype=C.c_int
+        if d3d.raster.set_tile_size(tile_size):
+            raise ValueError(f"Unsupported Metal tile size {tile_size}")
+    d3d.raster.triangles.restype = None
+    d3d.raster.configure_raster.argtypes = [C.c_char_p]
+    shader_path = raster_location / "raster.metal"
+    configure = getattr(d3d.raster, "configure_raster_cached", None)
+    if configure and os.getenv("SWAT_METAL_CACHE") == "1":
+        # Metal validates archive compatibility with the current GPU and driver.
+        version = hashlib.sha256(shader_path.read_bytes()).hexdigest()
+        archive_dir = raster_location / ".pipeline-cache" / version
+        try:
+            archive_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            archive_dir = None
+        configure.argtypes = [C.c_char_p, C.c_char_p]
+        configure.restype = C.c_int
+        status = configure(os.fsencode(shader_path), os.fsencode(archive_dir) if archive_dir else None)
+    else:
+        status = d3d.raster.configure_raster(os.fsencode(shader_path))
+    if status:
+        raise RuntimeError("Cannot initialize the Metal rasterizer")
+    d3d.raster.enable_raster_audit()
 if texture_compat:
     d3d.raster.set_texture_stage.argtypes=[C.c_uint32,C.c_uint32,C.c_uint32]
     d3d.raster.set_texture_stage.restype=None
 d3d.raster.call_raster_native.argtypes = [C.c_uint32,C.c_void_p,C.c_uint32,C.c_uint32]
 d3d.raster.call_raster_native.restype = None
-d3d.raster.flush_metal.restype = None
+if not PORTABLE:
+    d3d.raster.flush_metal.restype = None
 d3d.raster.draw_seconds.restype = C.c_double
-d3d.raster.configure_raster.argtypes = [C.c_char_p]
-shader_path = raster_location / "raster.metal"
-configure = getattr(d3d.raster, "configure_raster_cached", None)
-if configure and os.getenv("SWAT_METAL_CACHE") == "1":
-    # Metal validates archive compatibility with the current GPU and driver.
-    version = hashlib.sha256(shader_path.read_bytes()).hexdigest()
-    archive_dir = raster_location / ".pipeline-cache" / version
-    try:
-        archive_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        archive_dir = None
-    configure.argtypes = [C.c_char_p, C.c_char_p]
-    configure.restype = C.c_int
-    status = configure(os.fsencode(shader_path), os.fsencode(archive_dir) if archive_dir else None)
-else:
-    status = d3d.raster.configure_raster(os.fsencode(shader_path))
-if status:
-    raise RuntimeError("Cannot initialize the Metal rasterizer")
-d3d.raster.enable_raster_audit()
 sys.modules["fallback"] = fallback_x87
 
 sweep = os.getenv("SWAT_NATIVE_SWEEP") == "1"
@@ -129,8 +132,9 @@ if paired:
 
     screen.scripted_input = menu_only_input
 
-d3d.raster.set_raster_gpu.argtypes = [C.c_int]
-d3d.raster.set_raster_gpu.restype = None
+if not PORTABLE:
+    d3d.raster.set_raster_gpu.argtypes = [C.c_int]
+    d3d.raster.set_raster_gpu.restype = None
 original_frame = screen.lib.frame
 original_present = screen.present
 metal_ns = 0
@@ -167,7 +171,8 @@ def metal_frame(*args):
 
 def present(*args):
     global native_enabled, selected_address
-    d3d.raster.flush_metal()
+    if not PORTABLE:
+        d3d.raster.flush_metal()
     prior_frame=screen.mission_frames
     original_present(*args)
     trace_window = screen.frames >= 118 if trace_load else screen.mission_frames >= 1
@@ -223,7 +228,7 @@ def present(*args):
         fallback_x87.bridge.enable_mixed_profile(0)
     if mission_frame == 150 and not present.reported:
         present.reported = True
-        print("profile inline_metal_frame_ns", metal_ns)
+        print("profile inline_sdl_frame_ns" if PORTABLE else "profile inline_metal_frame_ns", metal_ns)
         frame_rows=[
             (b-a, frame_cpu_times[i+1]-frame_cpu_times[i],i+6)
             for i,(a,b) in enumerate(zip(frame_times,frame_times[1:]))
@@ -237,9 +242,10 @@ def present(*args):
             print("profile frame_times_ns",len(frame_rows),*quantiles)
             for wall,cpu,frame in reversed(frame_rows[-8:]):
                 print("profile slow_frame",frame,wall,cpu)
-        stats = (C.c_uint * 7)()
-        d3d.raster.metal_raster_stats(stats)
-        print("profile metal_raster", *stats)
+        if not PORTABLE:
+            stats = (C.c_uint * 7)()
+            d3d.raster.metal_raster_stats(stats)
+            print("profile metal_raster", *stats)
         fallback_x87.report_native()
         if shared_path:
             count=fallback_x87.bridge.shared_fallback_count()-present.fallback_start
@@ -311,7 +317,7 @@ old_dispatch='    if name in ("lstrcmpiA","lstrcmpA"):'
 new_dispatch="""    if texture_compat and name=='DEV_40':
         d3d.raster.set_texture_stage(arg(2),arg(3),arg(4))
         return back(0,4)
-    if name in surface_barriers:
+    if not PORTABLE and name in surface_barriers:
         d3d.raster.flush_metal()
     if d3d.fast and a in (0x90000,0x90010,0x90020,0x90030):
         d3d.raster.call_raster_native(a,M,len(M),sp)
@@ -362,7 +368,7 @@ if host_trace:
 name=os.getenv("SWAT_NATIVE_LAYOUT","wide")
 if name not in ("wide","extended","cluster","linked","linked-hot","profiled","mapped","mapped-depths","mapped-culling","mapped-fast","mapped-regions","mapped-culling-probe","mapped-lookup","mapped-host"):
     raise ValueError(f"Unknown native layout {name}")
-native_path=location.parent/"perf-register-batch"/"llvm-fp"/f"target-x87-{name}.dylib"
+native_path=location.parent/"perf-register-batch"/"llvm-fp"/runtime_library(f"target-x87-{name}")
 native_lib=C.CDLL(str(native_path))
 if fast_win32 and hasattr(native_lib,"bind_candidate_win32"):
     native_lib.bind_candidate_win32.argtypes=[C.c_void_p]
@@ -478,12 +484,15 @@ if os.getenv("SWAT_NATIVE_CRT")=="1":
     variant_fast=os.getenv("SWAT_NATIVE_CRT_FAST")=="1"
     native_format=variant_fast and os.getenv("SWAT_NATIVE_FORMAT")=="1"
     if native_format:
-        crt_path=location/"native_crt_format.dylib"
+        crt_path=location/runtime_library("native_crt_format")
     elif variant_fast:
         crt_path=location/"native_crt_fast.dylib"
     else:
         crt_path=location.parent/"perf-register-batch"/"native_crt.dylib"
     shim=C.CDLL(str(crt_path))
+    if PORTABLE:
+        from unicorn_api import bind_unicorn
+        bind_unicorn(shim)
     shim.attach_crt.argtypes=[C.c_void_p,C.c_void_p,C.c_uint32]
     shim.attach_crt.restype=C.c_int
     fallback_x87.native_crt=shim

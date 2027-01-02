@@ -29,7 +29,7 @@ def resource_paths(root,section,key,configured):
     if configured or section.lower()!='swat' or key.lower()!=b'paths':
         return configured
     return b'.;' + b';'.join(n for n in (b'Swatdata.res',b'Scenes.res',b'Sound.res')
-                     if (root/n.decode()).is_file())
+                     if (path := resolve(root,n)) and path.is_file())
 
 # Overlay for temporary scene data and game writes. Never write to the installation.
 overlay={}

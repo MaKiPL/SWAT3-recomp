@@ -1,6 +1,6 @@
-#include <mach/mach_time.h>
+#include "../menu/host_clock.h"
 static uint64_t ticks;
-double draw_seconds(void){mach_timebase_info_data_t info;mach_timebase_info(&info);return ticks*1e-9*info.numer/info.denom;}
+double draw_seconds(void){return host_seconds(ticks);}
 #include <stdint.h>
 #include <math.h>
 typedef struct {float x,y,z,q; uint32_t color,specular;float u,v;} Vertex;
@@ -73,7 +73,7 @@ void triangles(uint16_t *out,float *depth,int W,int H,Vertex *v,int n,uint16_t *
     }
 }
 
-#include <unicorn/unicorn.h>
+#include "../menu/unicorn_api.h"
 #include <string.h>
 #include <stdlib.h>
 static uint8_t *base;
@@ -101,14 +101,20 @@ unsigned render_state_uses(unsigned state,unsigned value) {
 }
 unsigned texture_size_uses(unsigned bucket) { return bucket<4 ? texture_sizes[bucket] : 0; }
 
+#ifndef SWAT_PORTABLE
 #include "../metal-raster/metal_queue.h"
+#endif
 void raster_target(unsigned addr,unsigned w,unsigned h){
+#ifndef SWAT_PORTABLE
     flush_metal();
+#endif
     output=addr;width=w;height=h;
     memset(zbuffer,0x3f,w*h*sizeof(float));
 }
 void clear_z(void){
+#ifndef SWAT_PORTABLE
     flush_metal();
+#endif
     for(int i=0;i<width*height;i++)zbuffer[i]=1;
 }
 unsigned count_draws(void){return drawcalls;}
@@ -146,17 +152,21 @@ static void render_at_stack(uint64_t pc,uint32_t sp){
         unsigned side=tw>th ? tw : th;
         ++texture_sizes[side<=16 ? 0 : side<=32 ? 1 : side<=64 ? 2 : 3];
     }
-    uint64_t before=mach_absolute_time();
+    uint64_t before=host_ticks();
     Vertex *vertices=(Vertex *)(base+p);
     uint16_t *indices=ip ? (uint16_t *)(base+ip) : NULL;
+#ifndef SWAT_PORTABLE
     uintptr_t target=(uintptr_t)(base+output);
     uintptr_t texture=(uintptr_t)tex;
     int alias=tex && target<texture+2ull*tw*th && texture<target+2ull*width*height;
     if (!gpu_enabled || alias || !queue_triangles(vertices,n,indices,count,type,tex,tw,th,flags)) {
         flush_metal();
+#endif
         triangles((uint16_t *)(base+output),zbuffer,width,height,vertices,n,indices,count,type,tex,tw,th,flags);
+#ifndef SWAT_PORTABLE
     }
-    ticks+=mach_absolute_time()-before;
+#endif
+    ticks+=host_ticks()-before;
     drawcalls++;
 }
 static void render_call(uc_engine *uc,uint64_t pc,uint32_t len,void *user){

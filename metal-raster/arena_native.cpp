@@ -4,7 +4,7 @@
 #include <memory>
 #include <set>
 #include <unordered_map>
-#include <unicorn/unicorn.h>
+#include "../menu/unicorn_api.h"
 
 class Arena {
 public:

@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import re
 import struct
-import subprocess
 import sys
 import tempfile
 
@@ -21,6 +20,8 @@ SUPPORTED_IMAGE = "038bb1ee8f3554e76ae61452ecec122fb86742bf2a75f9121010f96c693b7
 CRT_COPY_ENTRIES = {0x62b510, 0x62e0c0}
 sys.path.insert(0, str(HERE.parent / "perf-register-batch" / "llvm-fp"))
 from lift import lift, Skip
+sys.path.append(str(HERE.parent / "menu"))
+from native import build_shared
 
 
 ARITHMETIC_FLAGS = ("CF", "PF", "AF", "ZF", "SF", "OF")
@@ -81,8 +82,29 @@ def read_trace(path):
     return executed, edges, unresolved
 
 
+def read_recipe(path):
+    recipe = json.loads(path.read_text())
+    if recipe["version"] != 1 or recipe["exe_sha256"] != SUPPORTED_IMAGE:
+        raise ValueError("Unsupported LLVM build recipe")
+    edges = {kind: {int(source, 16): {int(target, 16) for target in targets}
+                    for source, targets in recipe[kind].items()}
+             for kind in ("call", "jump", "entry")}
+    return {int(root, 16) for root in recipe["roots"]}, edges
+
+
+def write_recipe(path, roots, edges, entries):
+    recipe = {"version": 1, "exe_sha256": SUPPORTED_IMAGE,
+              "roots": [hex(root) for root in sorted(roots)]}
+    hooks = dict(edges["entry"])
+    hooks[0] = hooks.get(0, set()) | set(entries)
+    recipe.update({kind: {hex(source): [hex(target) for target in sorted(targets)]
+                          for source, targets in sorted(sites.items())}
+                   for kind, sites in {**edges, "entry": hooks}.items()})
+    path.write_text(json.dumps(recipe, separators=(",", ":"), indent=1) + "\n")
+
+
 class Graph:
-    def __init__(self, path, executed, edges):
+    def __init__(self, path, executed, edges, roots=None):
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != SUPPORTED_IMAGE:
             raise ValueError("Unsupported SWAT 3 executable")
@@ -104,6 +126,12 @@ class Graph:
         self.edges = edges
         self.entries = {int(address, 16) for address, _ in json.loads(
             (HERE / "functions.json").read_text())}
+        if roots is not None:
+            if not roots or not all(self.in_text(root) for root in roots):
+                raise ValueError("Invalid LLVM build recipe roots")
+            self.roots = set(roots)
+            self.entries.update(self.roots)
+            return
         self.roots = self.entries & self.executed
         self.roots.update(target for targets in edges["call"].values()
                           for target in targets if self.in_text(target))
@@ -268,11 +296,10 @@ def emit_library(output, ir, entries, graph):
         library = directory / output.name
         module.write_text(ir)
         table.write_text(index)
-        mode = "-dynamiclib" if sys.platform == "darwin" else "-shared"
-        subprocess.run(["clang", mode, "-fPIC", "-O2", "-Wno-override-module",
-                        "-I", str(HERE), str(module), str(table),
-                        str(HERE / "flat_dispatch.c"), str(HERE / "runtime.c"),
-                        "-o", str(library)], check=True)
+        build_shared(library, [module, table, HERE / "flat_dispatch.c", HERE / "runtime.c"],
+                     args=["-O2", "-I", str(HERE), *([] if sys.platform == "win32" else ["-lm"])],
+                     exports=["bind_guest_fallback", "lookup_guest_function",
+                              *(f"f{address:x}" for address in entries)])
         library.replace(output)
 
 
@@ -300,13 +327,22 @@ def main():
     parser.add_argument("trace", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--entry", type=lambda value: int(value,0), action="append", default=[])
+    parser.add_argument("--recipe", action="store_true", help="read a build recipe in place of a trace")
+    parser.add_argument("--write-recipe", type=Path, help="save just the graph hints needed to rebuild")
     args = parser.parse_args()
-    executed, edges, unresolved = read_trace(args.trace)
-    graph = Graph(args.exe, executed, edges)
+    if args.recipe:
+        roots, edges = read_recipe(args.trace)
+        executed, unresolved = set(), None
+    else:
+        executed, edges, unresolved = read_trace(args.trace)
+        roots = None
+    graph = Graph(args.exe, executed, edges, roots)
     if not all(graph.in_text(address) for address in args.entry):
         parser.error("--entry must point inside guest text")
     graph.roots.update(args.entry)
     graph.entries.update(args.entry)
+    if args.write_recipe:
+        write_recipe(args.write_recipe, graph.roots, edges, args.entry)
     functions, rejected, covered = {}, {}, set()
     pending = deque(sorted(graph.roots))
     seen = set()
@@ -395,6 +431,10 @@ def main():
         "flags_live_in_rejections": [hex(address) for address in sorted(requires_eflags)],
         "rejection_sites": rejection_sites, "rejected": rejected,
     }
+    if args.recipe:
+        for field in ("unresolved_indirect_executions", "executed_eips", "executed_text_eips",
+                      "covered_text_eips"):
+            del report[field]
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     output.with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n")

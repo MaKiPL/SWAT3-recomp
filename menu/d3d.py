@@ -69,7 +69,11 @@ def call(name,arg,back,wr,rd,put,callback,B):
 
 import ctypes as C
 from pathlib import Path
-raster=C.CDLL(str(Path('raster.dylib').resolve()))
+from native import PORTABLE, runtime_library
+raster=C.CDLL(str(Path(runtime_library('raster')).resolve()))
+if PORTABLE:
+    from unicorn_api import bind_unicorn
+    bind_unicorn(raster)
 raster.triangles.restype=None
 depth=None
 formats={}

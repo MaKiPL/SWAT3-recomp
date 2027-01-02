@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import struct
-import subprocess
 import sys
 
 from eligibility import x87_boundaries
@@ -13,6 +12,9 @@ from eligibility import x87_boundaries
 invocation_dir = Path.cwd()
 menu = Path(sys.argv[2]).resolve()
 target = Path(sys.argv[3]).resolve()
+sys.path.append(str(menu))
+from native import PORTABLE, build_shared
+
 os.chdir(menu)
 loader = menu / "extra.py"
 text = loader.read_text().split("\nimport re,subprocess", 1)[0].replace(
@@ -306,9 +308,21 @@ if tail_jumps:
     index.append("    default: return NULL;\n    }\n}")
 index_path.write_text("\n".join(index))
 try:
-    subprocess.run(["clang","-arch","arm64",f"-O{optimization}","-Wno-override-module","-dynamiclib",
-                    str(ir_path),str(index_path),str(menu/"runtime.c"),
-                    str(Path(__file__).with_name("bridge_raster.c")),"-o",str(target)],check=True)
+    exports = [
+        "bind_start", "bind_candidate_raster", "candidate_raster_abi",
+        "bind_candidate_win32", "bind_candidate_crt", "enable_dispatch_profile",
+        "dispatch_profile", *(f"f{address:x}" for address in root_addresses),
+    ]
+    if tail_jumps:
+        exports.extend(["find_host_candidate", *(f"f{address:x}" for address in tail_jumps.keys() - root_addresses)])
+    args = [f"-O{optimization}"]
+    if not PORTABLE:
+        args += ["-arch", "arm64"]
+    if sys.platform != "win32":
+        args += ["-lm"]
+    build_shared(target, [ir_path, index_path, menu / "runtime.c",
+                          Path(__file__).with_name("bridge_raster.c")],
+                 args=args, exports=exports)
     target.with_suffix(".json").write_text(json.dumps(manifest,indent=2)+"\n")
     print("direct dependencies", len(all_addresses)-len(root_addresses)-len(signatures))
 finally:

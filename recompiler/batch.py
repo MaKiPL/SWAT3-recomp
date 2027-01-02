@@ -83,6 +83,8 @@ for k,(a,name) in enumerate(names.items()):
     db.execute('insert into functions values(?,?,?,?,?,?)',(a,name,*inspect(a)))
     if k%100==99:db.commit()
 db.commit()
+if "--database-only" in sys.argv[2:]:
+    sys.exit(0)
 rows=list(db.execute('select va,name,n,reason,ir from functions order by va'))
 deps={a:{d for _,kind,d in json.loads(edges) if kind=='call'} for a,edges in db.execute('select va,edges from functions')}
 live={a for a,_,_,_,ir in rows if ir}

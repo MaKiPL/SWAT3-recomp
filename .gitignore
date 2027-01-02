@@ -38,3 +38,7 @@ SWAT3/
 /perf-register-batch/llvm-fp/target-x87-mapped-host.json
 
 /metal-textures/.pipeline-cache/
+
+.venv-portable/
+/perf-register-batch/llvm-fp/portable-target-x87-mapped-host.json
+/recompiler/recompiler.db-journal

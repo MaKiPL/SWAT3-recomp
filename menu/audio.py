@@ -50,9 +50,9 @@ def load_sdl():
 
 
 def load_pcm_pan():
-    suffix = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
+    from native import runtime_library
     try:
-        lib = C.CDLL(str(Path(__file__).with_name(f"pcm{suffix}")))
+        lib = C.CDLL(str(Path(__file__).with_name(runtime_library("pcm"))))
     except OSError:
         return None
     pan = lib.pan_stereo_s16le
