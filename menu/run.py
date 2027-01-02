@@ -489,7 +489,10 @@ def run(a):
     if name=='DD1_28':return back(0,2)
     if name=='GetDC':return back(0x1111,1)
     if name in ('SetBkMode','SetBkColor'):return back(1,2)
-    if name in ('DrawMenuBar','RedrawWindow','PostQuitMessage','SetForegroundWindow','BringWindowToTop','SetCursor'):
+    if name=='PostQuitMessage':
+        screen.events.append((0x12,arg(1),0))
+        return back(0,1)
+    if name in ('DrawMenuBar','RedrawWindow','SetForegroundWindow','BringWindowToTop','SetCursor'):
         return back(1,4 if name=='RedrawWindow' else 1)
     if name=='CreateDirectoryA':return back(1,2)
     if name=='GetEnvironmentStringsW':return back(0x22000)

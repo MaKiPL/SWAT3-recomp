@@ -26,7 +26,10 @@ int set_relative_mouse(int enabled, int x, int y) {
         release_mouse();
         return 0;
     }
-    if (!win.isKeyWindow || !NSApp.isActive) return 0;
+    if (!win.isKeyWindow || !NSApp.isActive) {
+        release_mouse();
+        return 0;
+    }
     const BOOL wasCaptured = mouseCaptured;
     if (!mouseCaptured) {
         if (CGAssociateMouseAndMouseCursorPosition(false) != kCGErrorSuccess) return 0;
@@ -79,6 +82,8 @@ int frame(const uint16_t *src,int w,int h) {
     win.contentView.layer=layer;
     NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
     [notifications addObserverForName:NSWindowDidResignKeyNotification object:win queue:nil
+                           usingBlock:^(NSNotification *note) { release_mouse(); }];
+    [notifications addObserverForName:NSApplicationDidResignActiveNotification object:NSApp queue:nil
                            usingBlock:^(NSNotification *note) { release_mouse(); }];
     [notifications addObserverForName:NSWindowWillCloseNotification object:win queue:nil
                            usingBlock:^(NSNotification *note) { release_mouse(); }];

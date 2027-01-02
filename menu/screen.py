@@ -46,7 +46,10 @@ def present(memory,surface):
     if not c&512:return
     result=lib.frame(C.addressof(memory)+p,w,h)
     if result<0:raise RuntimeError('Metal unavailable')
-    if not result:return
+    if not result:
+        # Keep processing focus and input while Metal has no drawable.
+        pump()
+        return
     frames+=1
     if os.getenv('SWAT_ISOLATE') and (w,h)==dd.mode:
         import d3d
