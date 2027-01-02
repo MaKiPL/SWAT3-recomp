@@ -3,6 +3,7 @@
 import ctypes as C
 from ctypes.util import find_library
 import os
+from pathlib import Path
 import sys
 
 
@@ -46,6 +47,18 @@ def load_sdl():
             except OSError:
                 continue
     raise OSError("SDL2 is required for game audio")
+
+
+def load_pcm_pan():
+    suffix = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
+    try:
+        lib = C.CDLL(str(Path(__file__).with_name(f"pcm{suffix}")))
+    except OSError:
+        return None
+    pan = lib.pan_stereo_s16le
+    pan.argtypes = [C.c_void_p, C.c_size_t, C.c_uint, C.c_double]
+    pan.restype = None
+    return pan
 
 
 class PCMOutput:

@@ -1,7 +1,7 @@
 """Binary64 approximation. Guest state words 10,11,12..27: depth,CW,8 doubles."""
 from capstone.x86_const import X86_OP_MEM as MEM,X86_OP_REG as REG
 
-def translate(i,put,val,loc,op,load,store,Skip,known_depth=None):
+def translate(i,put,val,loc,op,load,store,Skip,known_depth=None,shared_state=False):
     m=i.mnemonic
     args=i.operands
     if m=='wait':return
@@ -9,6 +9,14 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None):
     depth=val('getelementptr i32, ptr %r, i32 10')
     cw=val('getelementptr i32, ptr %r, i32 11')
     n=load(depth) if known_depth is None else known_depth
+    top_pointer = val('getelementptr i32, ptr %r, i32 31') if shared_state else None
+
+    def set_depth(new_depth):
+        store(depth,new_depth)
+        if top_pointer is not None:
+            change = op('sub', n, new_depth)
+            store(top_pointer, op('and', op('add', load(top_pointer), change), 7))
+
     tag=f'{i.address:x}'
     def guard(test,s):
         put(f'br i1 {test}, label %ok{tag}_{s}, label %bad{tag}_{s}')
@@ -59,12 +67,13 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None):
         if known_depth is None:
             guard(val(f'icmp ult i32 {n}, 8'),'push')
         save(slot(n),x)
-        store(depth,op('add',n,1))
+        set_depth(op('add',n,1))
         return
     status=val('getelementptr i32, ptr %r, i32 28')
     if m=='fnstsw':
-        topbits=op('shl',op('and',op('sub',0,n),7),11)
-        flags=op('or',load(status),topbits)
+        top=load(top_pointer) if top_pointer is not None else op('and',op('sub',0,n),7)
+        topbits=op('shl',top,11)
+        flags=op('or',op('and',load(status),0xc7ff),topbits)
         x=val(f'trunc i32 {flags} to i16')
         put(f'store i16 {x}, ptr {loc(args[0])}, align 1')
         return
@@ -78,7 +87,7 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None):
         f=val(f'select i1 {lt}, i32 256, i32 0')
         f=val(f'select i1 {eq}, i32 16384, i32 {f}')
         store(status,val(f'select i1 {nan}, i32 17664, i32 {f}'))
-        if m!='fcom':store(depth,op('sub',n,2 if m=='fcompp' else 1))
+        if m!='fcom':set_depth(op('sub',n,2 if m=='fcompp' else 1))
         return
     if m in ('fst','fstp'):
         o=args[0]
@@ -141,7 +150,7 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None):
             target=top if m=='fcos' else slot(n)
             save(target,val(f'call double @llvm.cos.f64(double {a})'))
         if m=='fsincos':
-            store(depth,op('add',n,1))
+            set_depth(op('add',n,1))
         store(status,op('and',load(status),-1025))
     elif m in ('faddp','fsubp','fsubrp','fmulp','fdivp','fdivrp'):
         if len(args)!=1 or args[0].type!=REG:raise Skip('fp-operand:'+m)
@@ -152,7 +161,7 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None):
             left,right=right,left
             operation=operation[:-1]
         save(destination,val(f'{operation} double {left}, {right}'))
-        store(depth,op('sub',n,1))
+        set_depth(op('sub',n,1))
         return
     elif m in ('fiadd','fisub','fisubr','fimul','fidiv','fidivr') and len(args)==1:
         left,right=a,source(args[0],integer=True)
@@ -173,4 +182,4 @@ def translate(i,put,val,loc,op,load,store,Skip,known_depth=None):
             left,right=right,left
         save(destination,val(f'{m.rstrip("r")} double {left}, {right}'))
     else:raise Skip('fp:'+m)
-    if m in ('fstp','fistp'):store(depth,op('sub',n,1))
+    if m in ('fstp','fistp'):set_depth(op('sub',n,1))

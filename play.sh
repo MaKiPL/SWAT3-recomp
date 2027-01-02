@@ -5,12 +5,28 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case "${1:-}" in
     -h|--help)
         echo 'Usage: sh play.sh [GOG_GAME_DIR] [--benchmark|baseline]'
+        echo '       sh play.sh GOG_GAME_DIR --benchmark-llvm PATH_TO_CANDIDATE.dylib'
         exit 0 ;;
 esac
 game=$(CDPATH= cd -- "${1:-${SWAT3_GAME_DIR:-$here/../SWAT3}}" && pwd)
 mode=${2:-metal}
 case "$mode" in
-    metal|--benchmark|baseline) ;;
+    --benchmark-llvm)
+        candidate=${3:-}
+        case "$candidate" in
+            *.dylib) ;;
+            *) echo "Pass the LLVM candidate .dylib as the third argument." >&2; exit 64 ;;
+        esac
+        if [ ! -r "$candidate" ] || [ ! -r "${candidate%.dylib}.json" ]; then
+            echo "Both the LLVM candidate and its adjacent JSON report are required." >&2
+            exit 66
+        fi
+        candidate_dir=$(CDPATH= cd -- "$(dirname -- "$candidate")" && pwd)
+        SWAT_MISSION_LLVM="$candidate_dir/$(basename -- "$candidate")"
+        export SWAT_MISSION_LLVM
+        unset SWAT_MISSION_TRACE SWAT_MISSION_TRACE_LOAD ;;
+    metal|--benchmark|baseline)
+        unset SWAT_MISSION_LLVM ;;
     *) echo "Unknown mode: $mode" >&2; exit 64 ;;
 esac
 exe=$(find "$game" -maxdepth 1 -type f -iname swat.exe -print -quit)
@@ -45,7 +61,22 @@ if [ "$mode" != baseline ] &&
     SWAT3_PYTHON="$python_bin" sh "$here/metal-textures/build-metal.sh"
 fi
 
+if [ ! -f "$here/menu/pcm.dylib" ] ||
+   [ "$here/menu/pcm.c" -nt "$here/menu/pcm.dylib" ] ||
+   [ "$here/menu/build-pcm.sh" -nt "$here/menu/pcm.dylib" ]; then
+    sh "$here/menu/build-pcm.sh"
+fi
+
+if [ "$mode" != baseline ] &&
+   [ "$here/metal-raster/fast_win32.c" -nt "$here/metal-raster/fast_win32.dylib" ]; then
+    SWAT3_PYTHON="$python_bin" sh "$here/metal-raster/build-native-runtime.sh"
+fi
+
 compiler="$here/perf-register-batch/llvm-fp"
+if [ "$mode" = --benchmark-llvm ] &&
+   [ "$compiler/mixed_bridge.c" -nt "$here/metal-raster/mixed_bridge.dylib" ]; then
+    SWAT3_PYTHON="$python_bin" sh "$here/metal-raster/build-metal.sh"
+fi
 if [ "$mode" != baseline ] &&
    { [ "$compiler/release-targets.txt" -nt "$compiler/target-x87-mapped-host.dylib" ] ||
      [ "$compiler/release-targets.txt" -nt "$compiler/target-x87-mapped-host.json" ]; }; then
@@ -54,12 +85,22 @@ fi
 
 unset SWAT_ISOLATE SWAT_TEST_EVENTS SWAT_CAPTURE SWAT_CAPTURE_DIR SWAT_PROBE SWAT_SLOW_D3D
 unset SWAT_METAL_PAIRED SWAT_NATIVE_PAIRED SWAT_NATIVE_SWEEP SWAT_INTERACTIVE_QOS
-unset SWAT_GUEST_TIMING SWAT_HOST_TRACE SWAT_GC_TRACE SWAT_TEXTURE_TRACE
+unset SWAT_HOST_TRACE SWAT_GC_TRACE SWAT_TEXTURE_TRACE
+if { [ "$mode" = --benchmark ] || [ "$mode" = --benchmark-llvm ]; } &&
+   [ "${SWAT_GUEST_TIMING:-0}" = 1 ]; then
+    perf="$here/perf-register-batch"
+    if [ ! -f "$perf/guest_block_time.dylib" ] ||
+       [ "$perf/guest_block_time.c" -nt "$perf/guest_block_time.dylib" ]; then
+        SWAT3_PYTHON="$python_bin" sh "$perf/build-perf-tools.sh"
+    fi
+else
+    unset SWAT_GUEST_TIMING
+fi
 export SWAT_NATIVE_LAYOUT=mapped-host SWAT_TILE_SIZE=8 SWAT_TEXTURE_COMPAT=1
 export SWAT_FAST_WIN32=1 SWAT_FAST_MISC=1 SWAT_CRT_TLS=1 SWAT_NATIVE_CRT=1
 export SWAT_NATIVE_CRT_FAST=1 SWAT_NATIVE_ARENA=1 SWAT_NATIVE_FORMAT=1
 case "$mode" in
-    --benchmark)
+    --benchmark|--benchmark-llvm)
         SWAT3_GAME_DIR="$game" SWAT3_BASELINE_DIR="$here/menu" SWAT3_PYTHON="$python_bin" \
             exec sh "$here/benchmark-mission.sh" metal-pooled ;;
     baseline)

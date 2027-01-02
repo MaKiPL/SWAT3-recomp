@@ -47,7 +47,7 @@ with TemporaryDirectory() as directory:
     library=path.with_suffix(".dylib")
     subprocess.run(["clang","-O2","-dynamiclib","-Wno-override-module",str(path),"-o",str(library)],check=True)
     lib=C.CDLL(str(library))
-    bridge=C.CDLL(str(Path(__file__).with_name("mixed_bridge.dylib")))
+    bridge=C.CDLL(str(Path(__file__).resolve().parents[2] / "metal-raster" / "mixed_bridge.dylib"))
     bridge.attach_mixed.argtypes=[C.c_void_p,C.POINTER(C.c_size_t),C.c_uint64,C.POINTER(Mixed)]
     binding=Mixed(C.addressof(guest),state,C.cast(lib.f1000,C.c_void_p),1,0,0,0)
     hook=C.c_size_t()

@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #include <unicorn/unicorn.h>
 
 typedef uint32_t (*LookupTLS)(uint32_t);
@@ -44,7 +45,19 @@ static void record_texture_stage(uint32_t stage,uint32_t state,uint32_t value) {
 }
 
 enum { GET_LAST_ERROR, SET_LAST_ERROR, TLS_GET_VALUE, GET_PTD, STRTOK,
-       SET_RECT, INTERSECT_RECT, NOOP_ONE, NOOP_D3D };
+       SET_RECT, INTERSECT_RECT, NOOP_ONE, NOOP_D3D, TICK_COUNT };
+
+uint32_t fast_tick_count(void) {
+    struct timespec now = {0};
+#ifdef __APPLE__
+    // Python's macOS monotonic clock uses mach_absolute_time, which stops in sleep.
+    clock_gettime(CLOCK_UPTIME_RAW, &now);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &now);
+#endif
+    uint64_t milliseconds = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    return (uint32_t)milliseconds & 0x7fffffffu;
+}
 
 static int span(const FastCall *call,uint32_t address,uint32_t size) {
     return address<=call->size && size<=call->size-address;
@@ -127,7 +140,9 @@ static int rectangle(const FastCall *call,uint32_t sp,uint32_t *value,uint32_t *
 static int perform(const FastCall *call,uint32_t sp,uint32_t *value,uint32_t *adjust) {
     if (!span(call,sp,8)) return 0;
     *adjust=4;
-    if (call->operation==GET_PTD || call->operation==STRTOK) {
+    if (call->operation==TICK_COUNT) {
+        *value=fast_tick_count();
+    } else if (call->operation==GET_PTD || call->operation==STRTOK) {
         *value=current_ptd(call);
         if (!*value) return 0;
         if (call->operation==STRTOK && !token(call,sp,*value,value)) return 0;
@@ -199,6 +214,6 @@ int try_fast_win32(uint32_t address,void *memory,uint32_t sp,uint32_t *result,ui
 }
 
 int attach_fast_call(uc_engine *cpu,uc_hook *hook,uint64_t address,FastCall *call) {
-    if (!call || call->operation>NOOP_D3D) return UC_ERR_ARG;
+    if (!call || call->operation>TICK_COUNT) return UC_ERR_ARG;
     return uc_hook_add(cpu,hook,UC_HOOK_CODE,intercept,call,address,address);
 }

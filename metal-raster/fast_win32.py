@@ -24,6 +24,8 @@ lib=C.CDLL(str(Path(__file__).with_suffix(".dylib")))
 lib.attach_fast_call.argtypes=[C.c_void_p,C.POINTER(C.c_size_t),C.c_uint64,C.POINTER(FastCall)]
 lib.register_fast_call.argtypes=[C.c_uint64,C.POINTER(FastCall)]
 lib.register_fast_call.restype=C.c_int
+if hasattr(lib, "fast_tick_count"):
+    operations.update({"GetTickCount": 9, "timeGetTime": 9})
 last_error=C.c_uint32()
 tls_values=(C.c_uint32*4096)()
 lookup=None

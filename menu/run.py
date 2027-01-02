@@ -45,6 +45,7 @@ for t in p.DIRECTORY_ENTRY_IMPORT:
 import d3d;d3d.setup(wr,imports)
 import movie;movie.setup(wr,imports)
 import screen,dd;dd.setup(wr,imports)
+dd.extend_display_modes(B)
 tls={}; files={}; finders={}; maps={}; views=set(); err=0; map_next=0x10000000
 from arena import Arena
 arena=Arena(R[30],R[29],rd,wr)
@@ -96,6 +97,11 @@ def run(a):
         return back(ptr)
     if a==0x62a813:arena.free(arg(1));return back(0)
     if a in (0x557a20,0x557f80):return original(a)
+    if a == dd.ENUM_MODES_CALLBACK:
+        descriptor = arg(1)
+        if (rd(descriptor+12), rd(descriptor+8)) in dd.WIDESCREEN_MODES:
+            # The compiled copy still contains the original mode comparisons.
+            return original(a)
     if a==0x4039c0 and '--local' in sys.argv:return original(a)
     if name in ('LoadIconA','LoadCursorA','LoadAcceleratorsA'):return back(arg(2),2)
     if name=='GetStockObject':return back(1,1)
@@ -292,7 +298,7 @@ def run(a):
         put(arg(2),bytes(1064));put(arg(2),b'SWAT3 ARM64')
         wr(arg(2)+1048,0x1001);return back(0,3)
     if name=='DD0_8':
-        for w,h in [(640,480),(800,600),(1024,768)]:
+        for w,h in dd.DISPLAY_MODES:
             dd.desc(wr,put,0x43000,w,h)
             if not callback(arg(5),0x43000,arg(4)):break
         return back(0,5)

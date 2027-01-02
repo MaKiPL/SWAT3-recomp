@@ -20,3 +20,52 @@ Trzy symbole w coverage.tsv oznaczone compiled prowadzą do runtime.c zamiast or
 ## Wyniki
 
 3575 przetłumaczonych wpisów IDA i trzy zamienniki. Dwa dodatkowe symbole pilotażowe poza statystyką. 33 punkty wejścia po 1024 porównania z Unicorn oraz 66 inicjalizatorów. Osobno test nierozwiązanego celu i testy funkcjonalne sterty. Funkcja 0x460FA0 korzysta z 0x555A50 i 0x555AA0, a te z zamienników CRT. Porównanie całej implementacji alokatora z Windows nie było wykonywane.
+
+## Mission N trace build
+
+From the repository root, collect a single trace and build a candidate library:
+
+```sh
+SWAT_MISSION_TRACE=/absolute/path/mission-n.tsv sh play.sh /path/to/SWAT3 --benchmark
+.venv/bin/python recompiler/trace_lift.py /path/to/SWAT3/swat.exe /absolute/path/mission-n.tsv /absolute/path/mission-n.dylib
+```
+
+Tracing begins at the first displayed gameplay frame, before the measured
+frame interval starts, and continues through shutdown. Set
+`SWAT_MISSION_TRACE_LOAD=1` to include loading from the scripted mission
+launch. Guest execution uses Unicorn during the collection window. The
+existing Win32, audio, and rendering shims still service the game. The trace
+records unique guest EIPs and source/target pairs. A saved trace is never
+overwritten. The benchmark must complete before the trace is published.
+Address-size and far-transfer variants the tracer cannot resolve are counted.
+
+The builder starts from observed entries and follows direct calls recursively,
+including calls on paths outside the recording. It also checks bounded MSVC
+jump tables and uses observed indirect targets. It writes a JSON report beside
+the candidate. An observed switch edge does not establish that all possible
+targets were exercised. Dynamic dispatch misses remain possible. The report
+distinguishes lifted functions from distinct observed instructions they cover.
+
+The candidate uses one pointer slot per byte of guest text for constant-time
+dispatch. Native calls share `CPUState`, including x87 slots, depth, TOP,
+status, and control word. The current x87 representation uses binary64 and
+does not model the full 80-bit format or every exception. A dispatch miss
+calls the bound fallback with the same CPUState. Without a bound fallback it
+reports the unresolved guest EIP in CPUState. The regular launcher does not
+activate this library.
+
+Use the two launcher modes to compare the regular runtime with the candidate:
+
+```sh
+sh play.sh /path/to/SWAT3 --benchmark
+sh play.sh /path/to/SWAT3 --benchmark-llvm /absolute/path/mission-n.dylib
+```
+
+The LLVM benchmark reads the closed entry set from the JSON report adjacent
+to the library and installs one Unicorn block hook at the start of gameplay.
+Entries served by the release bridge retain their release hooks. Candidate
+entries require an empty x87 stack and the default control word on entry.
+The bridge can return native ST(0) to Unicorn and can resume the guest at a
+previously unseen dispatch target. The `profile trace_candidate` row reports
+entry count, native hits, skips, and dispatch misses, in that order. The
+normal release target lists are independent of this build.

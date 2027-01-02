@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import struct
 import time
 
-from audio import PCMOutput
+from audio import PCMOutput, load_pcm_pan
 
 
 INVALID = 0x80070057
@@ -94,6 +94,7 @@ class Sound:
         self.jobs = {}
         self.next_job = FIRST_THREAD_HANDLE
         self.current_job = None
+        self.native_pan = load_pcm_pan()
         atexit.register(self.close)
 
     def close(self):
@@ -396,11 +397,15 @@ class Sound:
         return voice.rendered
 
     def pan(self, samples, position):
-        if not position:
+        if not position or not samples:
             return samples
         pcm = bytearray(samples)
         quiet_channel = int(position < 0)
         gain = 10 ** (-abs(position) / 2000)
+        if self.native_pan and self.output.frame_size == 4 and len(pcm) % 4 == 0:
+            buffer = C.c_char.from_buffer(pcm)
+            self.native_pan(C.byref(buffer), len(pcm) // 4, quiet_channel, gain)
+            return bytes(pcm)
         for offset in range(2 * quiet_channel, len(pcm), self.output.frame_size):
             value = struct.unpack_from("<h", pcm, offset)[0]
             struct.pack_into("<h", pcm, offset, round(value * gain))

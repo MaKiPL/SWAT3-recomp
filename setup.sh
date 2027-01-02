@@ -44,6 +44,7 @@ echo "Building the port from your local GOG executable..."
 (cd recompiler && "$SWAT3_PYTHON" batch.py "$exe")
 (cd menu && "$SWAT3_PYTHON" build.py && "$SWAT3_PYTHON" extra.py "$exe")
 sh menu/build-display.sh
+sh menu/build-pcm.sh
 sh metal-raster/build-metal.sh
 sh metal-textures/build-metal.sh
 sh metal-raster/build-native-runtime.sh

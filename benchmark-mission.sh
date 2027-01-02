@@ -37,8 +37,22 @@ if pgrep -f '[r]un\.py|[p]rofile_(runtime|batch|fast_d3d|tlb|blocks|block_time|c
     exit 1
 fi
 
+timeout=480
+if [ -n "${SWAT_MISSION_TRACE:-}" ]; then
+    timeout=1800
+    if [ "$profile" != "$here/metal-raster/profile_pooled.py" ]; then
+        echo "Mission tracing requires metal-pooled." >&2
+        exit 64
+    fi
+    if [ -z "${SWAT_TRACE_LIBRARY:-}" ] &&
+       { [ ! -f "$here/recompiler/execution_trace.dylib" ] ||
+         [ "$here/recompiler/execution_trace.c" -nt "$here/recompiler/execution_trace.dylib" ]; }; then
+        SWAT3_PYTHON="$python_bin" sh "$here/recompiler/build-trace.sh"
+    fi
+fi
+
 export SWAT_ISOLATE=1
 unset SWAT_CAPTURE SWAT_PROBE SWAT_SLOW_D3D
 # Mission N: Saint Dimitri Holy Trinity Church, selected on the Metro map.
 export SWAT_TEST_EVENTS='16,512,400,360 20,513,400,360 24,514,400,360 42,512,349,201 45,513,349,201 50,514,349,201 70,512,526,163 74,513,526,163 78,514,526,163 96,512,116,225 100,513,116,225 104,514,116,225 118,512,400,544 122,513,400,544 126,514,400,544'
-exec perl -e 'alarm 480; exec @ARGV' "$python_bin" -Bu "$profile" "$baseline" "$game" --local
+exec perl -e 'alarm shift @ARGV; exec @ARGV' "$timeout" "$python_bin" -Bu "$profile" "$baseline" "$game" --local

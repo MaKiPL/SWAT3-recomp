@@ -55,6 +55,8 @@ On macOS you can set `SWAT_METAL_CACHE=1` to persist Metal compute pipeline arch
 
 For game audio, install SDL2 (for example, `brew install sdl2`). For movies, install FFmpeg with `ffmpeg` and `ffprobe` available on your PATH (for example, `brew install ffmpeg`). Movies play in the game window. Press Esc or click to skip a movie.
 
+On the supported GOG build the port exposes the 1280×720 and 1920×1080 display modes. Set `res=1280 720` or `res=1920 1080` in the installation’s `Swat.cfg` to select one at launch.
+
 The mouse is captured for relative camera movement in 3D gameplay. Menus use the regular cursor, and switching away from the game releases it.
 
 ## Benchmarks
@@ -65,6 +67,10 @@ python3 benchmark-summary.py benchmark.log
 ```
 
 The benchmark skips movies and runs the Saint Dimitri Holy Trinity Church mission (Mission N).
+
+Use `SWAT_GUEST_TIMING=1` with `--benchmark` to print up to 800 hot Unicorn regions. The timer estimates time between guest basic blocks, so use a separate run for FPS comparisons. The candidate compiler accepts `regions:PATH` for direct entry points or `regions-local:PATH` for dependencies callable within the native library. Use `regions-closed:PATH` to promote an entry only if its reachable calls stay inside the generated library.
+
+For static-recompilation experiments on the supported executable, the candidate compiler also accepts `recover-destructors`, `window-switches`, and `tail-thunks`. These recover MSVC destructor entries, enable the window procedure’s jump tables, and expose two checked virtual method thunks to native callers. The release target list keeps its verified set of Unicorn hooks.
 
 To run the reference baseline, use `sh play.sh "/path/to/SWAT3" baseline`.
 

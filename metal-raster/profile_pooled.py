@@ -26,6 +26,28 @@ host_trace=None
 if os.getenv("SWAT_HOST_TRACE")=="1":
     import host_trace
     fallback_x87.host_trace=host_trace
+trace = None
+trace_load = os.getenv("SWAT_MISSION_TRACE_LOAD") == "1"
+if trace_path := os.getenv("SWAT_MISSION_TRACE"):
+    if os.getenv("SWAT_ISOLATE") != "1":
+        raise RuntimeError("Mission trace requires benchmark mode")
+    sys.path.insert(0, str(location.parent / "recompiler"))
+    from execution_trace import ExecutionTrace
+    trace = ExecutionTrace(trace_path)
+    fallback_x87.execution_trace = trace
+shared_path = os.getenv("SWAT_MISSION_LLVM")
+if shared_path:
+    if trace or os.getenv("SWAT_ISOLATE") != "1":
+        raise RuntimeError("Mission LLVM candidate requires benchmark mode with tracing disabled")
+    path = Path(shared_path).resolve()
+    shared_lib = C.CDLL(str(path))
+    report = json.loads(path.with_suffix(".json").read_text())
+    fallback_x87.shared_functions = {
+        int(address, 16): getattr(shared_lib, f"f{int(address, 16):x}")
+        for address in report["closed_entries"]
+    }
+    if not fallback_x87.shared_functions:
+        raise RuntimeError("Mission LLVM candidate has no closed entries")
 function_timing = None
 timing_begin,timing_end=5,150
 if os.getenv("SWAT_GUEST_TIMING")=="1":
@@ -144,7 +166,19 @@ def present(*args):
     d3d.raster.flush_metal()
     prior_frame=screen.mission_frames
     original_present(*args)
+    trace_window = screen.frames >= 118 if trace_load else screen.mission_frames >= 1
+    if trace and not trace.active and trace_window:
+        native_enabled = False
+        fallback_x87.bridge.enable_mixed(False)
+        trace.start()
+        for engine in (*fallback_x87.active, *fallback_x87.idle):
+            engine.attach_trace()
+        print("mission_trace_started", screen.frames)
     mission_frame = screen.mission_frames
+    if shared_path and mission_frame == 1 and prior_frame == 0:
+        fallback_x87.shared_active = True
+        for engine in (*fallback_x87.active, *fallback_x87.idle):
+            engine.attach_shared()
     if mission_frame!=prior_frame and 5<=mission_frame<=150:
         frame_times.append(perf_counter_ns())
         frame_cpu_times.append(thread_time_ns())
@@ -255,9 +289,13 @@ else:
 entry=Path(sys.argv[0])
 source=entry.read_text()
 old_lookup="    f=getattr(lib,f'f{a:x}',None) or getattr(extra,f'f{a:x}',None)"
-new_lookup="    f=(getattr(native_x87,f'f{a:x}',None) if a in native_targets and native_active(a) else None) or getattr(lib,f'f{a:x}',None) or getattr(extra,f'f{a:x}',None)"
+new_lookup = """    f = None
+    if a in native_functions and native_active(a):
+        if a not in host_only_targets or (R[10] == 0 and R[11] == 0x37f):
+            f = native_functions[a]
+    f = f or getattr(lib, f'f{a:x}', None) or getattr(extra, f'f{a:x}', None)"""
 old_bind="lib.bind_start(invoke);extra.bind_start(invoke)"
-new_bind=old_bind+";native_x87.bind_start(invoke)"
+new_bind=old_bind+";native_x87.bind_start(invoke);bind_host_lookup(lib,extra)"
 old_dispatch='    if name in ("lstrcmpiA","lstrcmpA"):'
 new_dispatch="""    if texture_compat and name=='DEV_40':
         d3d.raster.set_texture_stage(arg(2),arg(3),arg(4))
@@ -350,10 +388,51 @@ else:
     native_lib.bind_candidate_raster(C.cast(d3d.raster.call_raster_native,C.c_void_p))
 native_lib.bind_candidate_raster.restype=None
 manifest=json.loads(native_path.with_suffix(".json").read_text())
-fallback_x87.requires_x87={int(address,16): int(config["requires_x87"])
-                           for address,config in manifest.items()}
+native_entries = {int(address,16): config for address,config in manifest.items()}
+fallback_x87.requires_x87 = {
+    address: int(config["requires_x87"]) for address,config in native_entries.items()
+    if config.get("unicorn_hook", True)
+}
 fallback_x87.native_targets=tuple(fallback_x87.requires_x87)
+host_only_targets = native_entries.keys() - fallback_x87.requires_x87.keys()
+native_functions = {address: getattr(native_lib, f"f{address:x}") for address in native_entries}
 fallback_x87.native_library=native_lib
+if shared_path:
+    # Preserve the release bridge for entries it already handles.
+    for address in fallback_x87.native_targets:
+        fallback_x87.shared_functions.pop(address, None)
+    addresses = fallback_x87.shared_functions
+    shared_base = min(addresses)
+    shared_size = max(addresses) - shared_base + 1
+    shared_table = (C.c_void_p * shared_size)()
+    for address, routine in addresses.items():
+        shared_table[address - shared_base] = C.cast(routine, C.c_void_p).value
+    bridge = fallback_x87.bridge
+    bridge.bind_shared_mixed.argtypes = [C.POINTER(C.c_void_p), C.c_uint32, C.c_uint32]
+    bridge.bind_shared_mixed.restype = None
+    bridge.bind_shared_mixed(shared_table, shared_base, shared_size)
+    shared_lib.bind_guest_fallback.argtypes = [C.c_void_p]
+    shared_lib.bind_guest_fallback.restype = None
+    shared_lib.bind_guest_fallback(C.cast(bridge.resume_shared_guest, C.c_void_p))
+    bridge.shared_fallback_count.argtypes = []
+    bridge.shared_fallback_count.restype = C.c_uint64
+
+    bridge.attach_shared_mixed.argtypes = [C.c_void_p, C.POINTER(C.c_size_t), C.POINTER(fallback_x87.Binding)]
+    bridge.attach_shared_mixed.restype = C.c_int
+
+
+
+def bind_host_lookup(*libraries):
+    lookup = getattr(native_lib, "find_host_candidate", None)
+    if trace or not host_only_targets or lookup is None:
+        return
+    for library in libraries:
+        bind = getattr(library, "bind_native_lookup", None)
+        if bind:
+            bind.argtypes = [C.c_void_p]
+            bind.restype = None
+            bind(C.cast(lookup, C.c_void_p))
+
 if os.getenv("SWAT_NATIVE_CRT")=="1":
     variant_fast=os.getenv("SWAT_NATIVE_CRT_FAST")=="1"
     native_format=variant_fast and os.getenv("SWAT_NATIVE_FORMAT")=="1"
@@ -375,11 +454,17 @@ if os.getenv("SWAT_NATIVE_CRT")=="1":
         native_lib.bind_candidate_crt.argtypes=[C.c_void_p]
         native_lib.bind_candidate_crt.restype=None
         native_lib.bind_candidate_crt(C.cast(shim.try_native_crt,C.c_void_p))
+if trace:
+    # Preserve the Win32/D3D shims but route guest code through Unicorn.
+    new_lookup = "    if trace.active and 0x401000 <= a < 0x65d000: return original(a)\n" + new_lookup
 exec(compile(source.replace(old_lookup,new_lookup).replace(old_bind,new_bind),str(entry),"exec"),{
     "__name__":"__main__",
     "__file__":str(entry),
     "native_x87":native_lib,
-    "native_targets":fallback_x87.native_targets,
+    "native_functions":native_functions,
+    "trace":trace,
+    "host_only_targets":host_only_targets,
+    "bind_host_lookup":bind_host_lookup,
     "native_active":lambda address: native_enabled and selected_address in (0,address),
     "surface_barriers":fallback_x87.SURFACE_BARRIERS,
     "host_trace":host_trace,
@@ -389,3 +474,6 @@ exec(compile(source.replace(old_lookup,new_lookup).replace(old_bind,new_bind),st
     "err_shadow":fast_win32.last_error if fast_win32 else None,
     "tls_shadow":fast_win32.tls_values if fast_win32 else None,
 })
+
+if trace and present.reported:
+    trace.save()

@@ -1,3 +1,27 @@
+import struct
+
+
+DISPLAY_MODES = ((640, 480), (800, 600), (1024, 768), (1280, 720), (1920, 1080))
+WIDESCREEN_MODES = DISPLAY_MODES[-2:]
+ENUM_MODES_CALLBACK = 0x55cfa0
+
+
+def extend_display_modes(memory):
+    """Update the two high-resolution entries this GOG build checks in its callback."""
+    # The port advertised only the first three entries. Reuse the two unused
+    # comparisons for widescreen modes while retaining the original mode probing.
+    changes = (
+        (0x55d027, 1024, 720),  # height tested after width 1280
+        (0x55d02f, 1600, 1920),
+        (0x55d03a, 1200, 1080),
+    )
+    for address, expected, _ in changes:
+        if struct.unpack_from("<I", memory, address)[0] != expected:
+            raise RuntimeError("The guest display mode callback does not match the supported GOG build")
+    for address, _, replacement in changes:
+        struct.pack_into("<I", memory, address, replacement)
+
+
 def setup(wr,imports):
     for kind in range(3):
         v=0x40000+kind*256
@@ -58,7 +82,6 @@ def create(rd,wr,d):
 
     return addr
 def blit(buf,rd,arg,fast=False):
-    import struct
     dw,dh,d,cap=surfaces[arg(1)]
     rect=lambda p,w,h:struct.unpack_from('<4i',buf,p) if p else (0,0,w,h)
     src=arg(4 if fast else 3)

@@ -28,10 +28,13 @@ idle=[]
 engine_count=0
 guest_calls=0
 native_library=None
+shared_functions={}
+shared_active=False
 native_crt=None
 fast_win32=None
 native_arena=None
 function_timing=None
+execution_trace=None
 host_trace=None
 
 
@@ -61,6 +64,9 @@ class Engine:
         cpu.mem_map_ptr(0,len(memory),7,memory_base)
         # Shared translation caches are valid only for immutable guest code.
         cpu.mem_protect(0x401000,0x25c000,UC_PROT_READ|UC_PROT_EXEC)
+        self.trace_state = None
+        if execution_trace and execution_trace.active:
+            self.attach_trace()
         if d3d.fast and self.raster.attach(cpu._uch,memory,len(memory)):
             raise RuntimeError("Cannot install raster hook")
         cpu.mem_write(0x8000,bytes(8)+struct.pack("<HHBBBB",65535,0,1,0x93,0xcf,0)
@@ -101,9 +107,27 @@ class Engine:
             if status:
                 raise UcError(status)
             self.bindings[address]=binding
+        self.shared_binding=None
+        if shared_active:
+            self.attach_shared()
         if function_timing:
             function_timing.attach(cpu)
         engine_count+=1
+
+    def attach_shared(self):
+        binding=Binding(C.addressof(self.memory),self.registers,None,2,0,0,0)
+        hook=C.c_size_t()
+        status=bridge.attach_shared_mixed(self.cpu._uch,C.byref(hook),C.byref(binding))
+        if status:
+            raise UcError(status)
+        self.shared_binding=binding
+        self.cpu.ctl_flush_tb()
+
+    def attach_trace(self):
+        self.trace_state = execution_trace.attach(self.cpu, self.memory, self.registers[8])
+        # Present is reached from a host callback that redirects EIP on return.
+        # Invalidate translations so the following block includes the trace hook.
+        self.cpu.ctl_flush_tb()
 
     def intercept(self,cpu,address,_size,_data):
         name=self.imports.get(address)
@@ -137,8 +161,12 @@ class Engine:
         global guest_calls
         guest_calls+=1
         self.aborted=False
+        if self.trace_state is not None:
+            execution_trace.entry(address)
         for binding in self.bindings.values():
             binding.failed=0
+        if self.shared_binding:
+            self.shared_binding.failed=0
         cpu=self.cpu
         cpu.context_restore(self.initial)
         self.batch.write()
@@ -166,6 +194,8 @@ class Engine:
         self.batch.read()
         if any(binding.failed for binding in self.heap_bindings.values()):
             raise RuntimeError(f"Native heap call failed at {pc:#x}")
+        if self.shared_binding and self.shared_binding.failed:
+            raise RuntimeError(f"Trace candidate {pc:#x} stopped at {regs[9]:#x}")
         if self.aborted or any(binding.failed for binding in self.bindings.values()):
             return 0
         if pc!=ret or not self.valid_sp(regs[4]):
@@ -195,6 +225,10 @@ def emulate(a,memory,registers,imports,call):
 
 def report_native():
     print("profile engine_pool",engine_count,guest_calls)
+    if shared_functions:
+        bindings=[engine.shared_binding for engine in (*active,*idle) if engine.shared_binding]
+        print("profile trace_candidate",len(shared_functions),sum(b.hits for b in bindings),
+              sum(b.skipped for b in bindings),bridge.shared_fallback_count())
     for address in native_targets:
         bindings=[engine.bindings[address] for engine in (*active,*idle)]
         print("profile x87_native",hex(address),sum(b.hits for b in bindings),

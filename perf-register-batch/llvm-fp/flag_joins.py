@@ -5,7 +5,8 @@ from capstone import CS_GRP_JUMP
 from capstone.x86_const import X86_OP_IMM
 
 
-def compare_joins(start, code, transparent, conditions):
+def compare_joins(start, code, transparent, conditions, jump_targets=None):
+    jump_targets = jump_targets or {}
     predecessors = defaultdict(set)
     for address, instruction in code.items():
         name = instruction.mnemonic
@@ -13,6 +14,8 @@ def compare_joins(start, code, transparent, conditions):
             predecessors[address + instruction.size].add(address)
         if instruction.group(CS_GRP_JUMP) and instruction.operands[0].type == X86_OP_IMM:
             predecessors[instruction.operands[0].imm].add(address)
+        for destination in jump_targets.get(address, ()):
+            predecessors[destination].add(address)
 
     inputs = defaultdict(set)
     branches = set()
@@ -32,7 +35,8 @@ def compare_joins(start, code, transparent, conditions):
                 sources.add(previous)
                 continue
             if previous == start or not predecessors[previous] or (
-                before.mnemonic not in transparent and before.mnemonic != "jmp"
+                before.mnemonic not in transparent and before.mnemonic not in conditions
+                and before.mnemonic != "jmp"
             ):
                 sources.clear()
                 break

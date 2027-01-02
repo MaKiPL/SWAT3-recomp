@@ -1,5 +1,6 @@
 import atexit
 import ctypes as C,time
+import dd
 from pathlib import Path
 from collections import deque
 lib=C.CDLL(str(Path('display.dylib').resolve()))
@@ -47,7 +48,7 @@ def present(memory,surface):
     if result<0:raise RuntimeError('Metal unavailable')
     if not result:return
     frames+=1
-    if os.getenv('SWAT_ISOLATE') and w==640:
+    if os.getenv('SWAT_ISOLATE') and (w,h)==dd.mode:
         import d3d
         draws=d3d.raster.count_draws()
         if draws>5000:

@@ -21,7 +21,9 @@ if len(names)!=9264:sys.exit('Incomplete index')
 extra={a:'pilot_'+hex(a) for a in (0x43d4c0,0x484100) if a not in names}
 names.update(extra)
 native={0x62a813:'free',0x62a8fc:'malloc',0x62acf9:'exit_request'}
-def inspect(start):
+def inspect(start,jump_targets=None,tail_jumps=None):
+    jump_targets=jump_targets or {}
+    tail_jumps=tail_jumps or {}
     if start in native:
         return 0,'[]','',f'define i32 @f{start:x}(ptr %m, ptr %r) {{\n %v = call i32 @crt(ptr %m, ptr %r, i32 {start})\n ret i32 %v\n}}'
     pending=[start]
@@ -53,17 +55,24 @@ def inspect(start):
                 if call:
                     if dst is None:pass
                     elif dst not in names:blockers.add('unknown-call')
-                elif dst is None:blockers.add('indirect-jump')
+                elif dst is None:
+                    if i.mnemonic=='jmp' and pc in jump_targets:
+                        pending.extend(jump_targets[pc])
+                    elif i.mnemonic=='jmp' and tail_jumps.get(start)==pc:
+                        pass
+                    else:
+                        blockers.add('indirect-jump')
                 else:pending.append(dst)
                 if i.mnemonic=='jmp':break
             elif i.mnemonic in ('ud2','int3','int','retf','hlt'):
                 blockers.add('stop:'+i.mnemonic)
                 break
             pc=nxt
-    if not any(i.mnemonic=='ret' for i in code.values()):blockers.add('no-ret')
+    tail_jump=tail_jumps.get(start)
+    if tail_jump not in code and not any(i.mnemonic=='ret' for i in code.values()):blockers.add('no-ret')
     ir=None
     if not blockers:
-        try:ir=lift(start,code)
+        try:ir=lift(start,code,jump_targets=jump_targets,tail_jump=tail_jump) if jump_targets or tail_jump else lift(start,code)
         except Skip as e:blockers.add(str(e))
     return len(code),json.dumps(edges),','.join(sorted(blockers)),ir
 

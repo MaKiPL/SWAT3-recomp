@@ -6,9 +6,10 @@ POP = frozenset(("fstp", "fistp", "fcomp", "faddp", "fsubp", "fsubrp", "fmulp", 
 STATUS_ONLY = frozenset(("fnstsw", "fldcw", "fnstcw"))
 
 
-def x87_boundaries(entry, code, signatures=None, return_depth=0, input_depth=0, known_depths=None):
+def x87_boundaries(entry, code, signatures=None, return_depth=0, input_depth=0, known_depths=None, jump_targets=None, tail_jump=None):
     """Require an empty FPU stack at entry, external calls and returns."""
     signatures = signatures or {}
+    jump_targets = jump_targets or {}
     pending = [(entry, input_depth)]
     visited = set()
     while pending:
@@ -49,8 +50,13 @@ def x87_boundaries(entry, code, signatures=None, return_depth=0, input_depth=0, 
             depth += int(opcode in PUSH) - int(opcode in POP) - 2*int(opcode == "fcompp")
             if depth < 0 or depth > 8:
                 return f"x87 stack range at {address:#x}"
+        if address==tail_jump:
+            if depth or return_depth:
+                return f"unresolved x87 ABI at tail jump {address:#x}"
+            continue
         if instruction.group(CS_GRP_JUMP):
-            pending.append((instruction.operands[0].imm, depth))
+            destinations = jump_targets.get(address, (instruction.operands[0].imm,))
+            pending.extend((target, depth) for target in destinations)
         if opcode != "jmp":
             pending.append((address+instruction.size, depth))
     return None
