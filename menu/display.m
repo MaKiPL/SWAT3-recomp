@@ -143,6 +143,8 @@ int poll_event(int *out){
           KEY(12,'Q',16);KEY(14,'E',18);KEY(15,'R',19);KEY(3,'F',33);
           KEY(6,'Z',44);KEY(7,'X',45);KEY(8,'C',46);KEY(9,'V',47);
           KEY(123,37,75);KEY(124,39,77);KEY(125,40,80);KEY(126,38,72);
+          KEY(122,0x70,0x3b);KEY(120,0x71,0x3c);KEY(99,0x72,0x3d);KEY(118,0x73,0x3e);
+          KEY(96,0x74,0x3f);KEY(97,0x75,0x40);KEY(98,0x76,0x41);KEY(100,0x77,0x42);
           default:{
              NSString *ch=e.charactersIgnoringModifiers.uppercaseString;
              if(ch.length==1 && [ch characterAtIndex:0]<128)vk=[ch characterAtIndex:0];
